@@ -1,6 +1,11 @@
 ﻿#include "RpgDamageCalculator.h"
 
 FDamageResult URpgDamageCalculator::CalculateDamage(const FCharacterStats& AttackerStats, const FCharacterStats& DefenderStats, float SkillDamageMultiplier, float SkillCriticalBonus, float AbilityDValue)
+{
+	return CalculateDamageEx(AttackerStats, DefenderStats, SkillDamageMultiplier, SkillCriticalBonus, AbilityDValue, false);
+}
+
+FDamageResult URpgDamageCalculator::CalculateDamageEx(const FCharacterStats& AttackerStats, const FCharacterStats& DefenderStats, float SkillDamageMultiplier, float SkillCriticalBonus, float AbilityDValue, bool bForceHit)
 
 {
 	FDamageResult Result;
@@ -39,7 +44,7 @@ FDamageResult URpgDamageCalculator::CalculateDamage(const FCharacterStats& Attac
 	// 命中率を 5% 〜 95% の間に制限（どんなに命中が高くても 5% はミスする）
 	HitChance = FMath::Clamp(HitChance, 5.0f, 95.0f);
 
-	if (FMath::RandRange(0.0f, 100.0f) > HitChance)
+	if (!bForceHit && FMath::RandRange(0.0f, 100.0f) > HitChance)
 	{
 		Result.bIsHit = false;
 		return Result;

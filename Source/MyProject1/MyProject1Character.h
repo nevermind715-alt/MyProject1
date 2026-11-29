@@ -208,16 +208,7 @@ protected:
 
 	void ExpireItemBuff(FString ItemName, TArray<FItemEffect> Effects, int32 StackID);
 
-	/** 時限バフの期限切れ待ち1件分（保存対象外。時限バフ自体がセーブされないのと同じ扱い） */
-	struct FPendingBuffExpiry
-	{
-		FString ItemName;
-		TArray<FItemEffect> Effects;
-		int32 StackID = 0;
-		/** 期限切れになるゲーム内累計分（TotalElapsedDays*1440 + CurrentTimeInMinutes 基準） */
-		double ExpireAtMinute = 0.0;
-	};
-
+	/** 時限バフの期限切れ待ち（保存対象外。時限バフ自体がセーブされないのと同じ扱い。FPendingBuffExpiryはMyProject1Types.h） */
 	TArray<FPendingBuffExpiry> PendingBuffExpiries;
 
 	/** GameInstance::OnInGameTimeChangedにバインドし、ゲーム内時間が進むたびに期限切れの時限バフを解除する */
@@ -289,6 +280,13 @@ public:
 	// バフが増減した時にUIへ知らせる合図
 	UPROPERTY(BlueprintAssignable, Category = "Combat|UI")
 	FOnBuffListChangedSignature OnBuffListChangedDelegate;
+
+	/** 別マップへのワープでキャラクターが作り直される前に、時限バフ（アイコンと期限管理）をGameInstanceへ預ける。
+	 *  ステータス加算分はスナップショット（MyStats）に残るため、期限管理も引き継がないと効果が永久に残ってしまう */
+	void StashTimedBuffsForLevelTravel();
+
+	/** 新しいキャラクターのBeginPlayから呼ばれ、GameInstanceに預けておいた時限バフを引き継いで期限切れ判定を続ける */
+	void RestoreTimedBuffsFromLevelTravel();
 
 	
 	UFUNCTION(BlueprintCallable, Category = "Combat|Stats")
@@ -1042,9 +1040,17 @@ protected:
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UInputAction>> HotbarActions;
 
-	/** 上記10個のInputActionを1〜0キーに割り当てた、C++生成のマッピングコンテキスト */
+	/** 上記10個のInputActionに加え、AnimEventのStepスキップ用の左クリックActionも割り当てた、C++生成のマッピングコンテキスト */
 	UPROPERTY(Transient)
 	TObjectPtr<UInputMappingContext> HotbarMappingContext;
+
+	/** AnimEvent再生中（bAnimEventInputLocked中）に、現在のStepを設定時間を待たず次のStepへ進める。
+	 *  スペースはOnActionKeyPressedから、左クリックは下のAnimEventSkipClickActionから呼ばれる */
+	void OnAnimEventSkipPressed();
+
+	/** 左クリック用のInputAction（HotbarActionsと同じくC++で生成し、GCから守る） */
+	UPROPERTY(Transient)
+	TObjectPtr<UInputAction> AnimEventSkipClickAction;
 
 public:
 	/** デバッグ用コンソールコマンド（DebugLearnAllAbilities）。AbilityDataTableの全アビリティを習得させる。ホットバーには入れない。習得の入口が実装されるまでの動作確認用 */
@@ -1447,6 +1453,78 @@ protected:
 
 	// オートアタックの代わりに特殊技を発動できるかチェックする関数
 	bool TryUseSpecialAttack();
+
+	// --- ダブル／トリプルアタック（通常攻撃のモンタージュを、一定間隔で頭から再生し直す） ---
+	/** 追加で再生する残り回数（ダブル=1、トリプル=2から始まり、再生のたびに減る） */
+	int32 RemainingExtraAttackHits = 0;
+
+	/** 追加再生の対象になっている通常攻撃モンタージュ（nullptrなら連続攻撃中ではない） */
+	UPROPERTY()
+	UAnimMontage* ExtraHitMontage = nullptr;
+
+	/** ダブル／トリプルアタックのヒット間隔（秒）。この間隔ごとに攻撃モンタージュを頭から再生し直す
+	    （前のモーションは途中で切れる。短いほど連続攻撃が速くなる） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Combat|Passive", meta = (ClampMin = "0.1"))
+	float ExtraHitDuration = 0.5f;
+
+	/** 連続攻撃中の攻撃モンタージュの再生速度の上限（1.0=等速）。モンタージュの長さがヒット間隔より長い時は、
+	    この上限まで速くして間隔に近づける。上げすぎるとモーションが崩れるので、見た目を見て調整する */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Combat|Passive", meta = (ClampMin = "1.0"))
+	float ExtraHitMaxPlayRate = 2.0f;
+
+	/** 現在の連続攻撃で使っているモンタージュの再生速度（PlayAutoAttackMontageが計算する） */
+	float ExtraHitPlayRate = 1.0f;
+
+	/** 直近に再生した攻撃モーションの間に、ダメージ判定（OnAttackHit）が1回でも呼ばれたか。
+	    モーションを途中で切る時に、判定の通知が間に合わなかった分を補うために使う */
+	bool bAttackHitSinceLastPlay = false;
+
+	FTimerHandle ExtraHitTimerHandle;
+
+	/** 通常攻撃のモンタージュを再生し、ダブル／トリプルアタックの抽選をして追加再生を予約する */
+	void PlayAutoAttackMontage(UAnimMontage* Montage);
+
+	/** ExtraHitDuration秒ごとに呼ばれ、攻撃モンタージュを頭から再生し直して次のヒットに進む */
+	void ContinueExtraAttackHit();
+
+	// --- カウンターの反撃（防御側が通常攻撃モーションで反撃し、次のOnAttackHitを必中にする） ---
+	bool bCounterAttackPending = false;
+	TWeakObjectPtr<AActor> CounterAttackTarget;
+	/** この時刻（ワールド秒）を過ぎても反撃の判定が来なければ、予約を無効にする（モーション中断などで予約が残り続けるのを防ぐ） */
+	double CounterAttackPendingUntil = 0.0;
+
+	/** 習得パッシブのうち、ガード／カウンターが対抗できる攻撃の範囲（RefreshEquipmentStatsが毎回計算し直す） */
+	EAbilityDefenseScope PassiveGuardScope = EAbilityDefenseScope::NormalAttackOnly;
+	EAbilityDefenseScope PassiveCounterScope = EAbilityDefenseScope::NormalAttackOnly;
+
+	// --- 手動アビリティによるガード／カウンターの構え（保存対象外） ---
+	struct FDefenseStanceState
+	{
+		bool bActive = false;
+		EAbilityDefenseScope Scope = EAbilityDefenseScope::NormalAttackOnly;
+		FTimerHandle TimerHandle;
+		int32 BuffStackID = 0;
+		FString Name;
+	};
+	FDefenseStanceState GuardStance;
+	FDefenseStanceState CounterStance;
+
+	/** 構えの効果時間が切れた時（または死亡時）に、構えを解除してアイコンを消しログを出す */
+	void EndDefenseStance(EAbilityStance Stance);
+
+	/** 防御側のカウンターを開始する（攻撃者へ向き直り、通常攻撃モーションで必中の反撃をする）。始められなければfalse */
+	bool StartCounterAttack(AMyProject1Character* Attacker);
+
+public:
+	/** 防御側（このキャラ）として攻撃を受けた時に、攻撃側のOnAttackHit／アビリティ攻撃から呼ばれる。
+	 *  カウンターまたはガードが成立して攻撃が無効になったらtrue（攻撃側はダメージ処理をしない）。
+	 *  AttackKindは攻撃側の種別（通常攻撃=NormalAttackOnly／特殊技=PlusSpecialAttack／アビリティ攻撃=PlusAbilityAttack）。
+	 *  対抗範囲に入っていない種別の攻撃にはガード／カウンターは発動しない */
+	bool TryDefendIncomingAttack(AMyProject1Character* Attacker, EAbilityDefenseScope AttackKind);
+
+	/** 手動アビリティの発動で、Duration秒間ガードまたはカウンターの構えをとる（構え中は確率100%で発動）。
+	 *  すでに構え中なら効果時間を延長するだけでアイコンは増やさない。BuffIDはDT_Buffsの行名（空ならアイコンなし） */
+	void StartDefenseStance(EAbilityStance Stance, float Duration, EAbilityDefenseScope Scope, FName BuffID, const FString& StanceName);
 
 public: // ★ public に変更（どこからでも呼べるようにする）
 

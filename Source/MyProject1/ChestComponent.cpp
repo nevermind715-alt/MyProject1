@@ -3,6 +3,7 @@
 #include "MyProject1Character.h"
 #include "InventoryComponent.h"
 #include "MyProject1HUD.h"
+#include "MyProject1GameInstance.h"
 #include "GameFramework/PlayerController.h"
 
 // コンストラクタ
@@ -33,6 +34,45 @@ void UChestComponent::BeginPlay()
 			ChestContents.Add(NewSlot);
 		}
 	}
+
+	// 日付が変わるたびに中身を初期状態へ戻す設定なら、ここ（自動生成後）の中身を記録しておく。
+	// AdvanceTimeBy（睡眠・待機）も日跨ぎ分だけAdvanceDayを呼ぶので、OnDayChangedDelegateだけで取りこぼさない
+	if (bResetContentsDaily)
+	{
+		InitialContents = ChestContents;
+
+		if (UWorld* World = GetWorld())
+		{
+			if (UMyProject1GameInstance* GameInst = Cast<UMyProject1GameInstance>(World->GetGameInstance()))
+			{
+				if (!GameInst->OnDayChangedDelegate.IsAlreadyBound(this, &UChestComponent::HandleDayChanged))
+				{
+					GameInst->OnDayChangedDelegate.AddDynamic(this, &UChestComponent::HandleDayChanged);
+				}
+			}
+		}
+	}
+}
+
+void UChestComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	if (UWorld* World = GetWorld())
+	{
+		if (UMyProject1GameInstance* GameInst = Cast<UMyProject1GameInstance>(World->GetGameInstance()))
+		{
+			GameInst->OnDayChangedDelegate.RemoveDynamic(this, &UChestComponent::HandleDayChanged);
+		}
+	}
+
+	Super::EndPlay(EndPlayReason);
+}
+
+void UChestComponent::HandleDayChanged()
+{
+	ChestContents = InitialContents;
+
+	// 開いたまま日付が変わった場合などに備えて、UI側へ中身が変わったことを知らせる
+	OnChestUpdated.Broadcast();
 }
 
 bool UChestComponent::TakeItem(FName ItemID, int32 RequestAmount, AMyProject1Character* InteractingPlayer)

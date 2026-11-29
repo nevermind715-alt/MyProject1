@@ -26,6 +26,7 @@ public:
 
 protected:
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 public:
 	// ==========================================
@@ -55,6 +56,11 @@ public:
 	/** Trueなら中身が空になった時に親Actor（チェスト本体）をワールドから削除する */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Chest|Settings")
 	bool bDestroyWhenEmpty = false;
+
+	/** Trueならゲーム内で日付が変わるたびに、中身をレベル開始時（BeginPlay時点）の状態へリセットする。
+	 *  取り出して減った分が元の数に戻る（増えていくのではなく初期状態への復元）。bDestroyWhenEmptyで破棄された箱は復活しない */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Chest|Settings")
+	bool bResetContentsDaily = false;
 
 	/** 読み込むアイテムリストのデータテーブル（DT_Itemsなどをセットする） */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Chest|Settings", meta = (EditCondition = "bGenerateAllItems"))
@@ -108,4 +114,12 @@ public:
 	/** ターゲットカーソルが消えた時にブロードキャストされる。BP_Chest側でこれをバインドし、Timelineを逆再生する */
 	UPROPERTY(BlueprintAssignable, Category = "Chest|Animation")
 	FOnChestCloseRequested OnChestCloseRequested;
+
+private:
+	/** GameInstance::OnDayChangedDelegateにバインドされ、日付が変わったら中身を初期状態へ戻す */
+	UFUNCTION()
+	void HandleDayChanged();
+
+	/** bResetContentsDailyがTrueの時のみ使う、BeginPlay時点の中身のスナップショット */
+	TArray<FInventorySlot> InitialContents;
 };

@@ -69,6 +69,15 @@ bool UAbilityComponent::GrantAbility(FName AbilityID, bool bShowLog)
 
 	LearnAbility(AbilityID);
 
+	// パッシブは習得した瞬間から補正が乗る（装備と同じ集計に含まれているので、再計算させる）
+	if (Data->bIsPassive)
+	{
+		if (AMyProject1Character* OwnerChar = Cast<AMyProject1Character>(GetOwner()))
+		{
+			OwnerChar->RefreshEquipmentStats();
+		}
+	}
+
 	if (bShowLog)
 	{
 		if (IRpgCharacterInterface* RpgInterface = Cast<IRpgCharacterInterface>(GetOwner()))
@@ -98,6 +107,10 @@ bool UAbilityComponent::AssignHotbarSlot(int32 SlotIndex, FName AbilityID)
 {
 	if (!HotbarSlots.IsValidIndex(SlotIndex)) return false;
 	if (AbilityID.IsNone() || !LearnedAbilities.Contains(AbilityID)) return false;
+
+	// パッシブは常時発動なのでホットバーには割り当てられない
+	const FAbilityData* AssignData = FindAbilityData(AbilityID);
+	if (AssignData && AssignData->bIsPassive) return false;
 
 	// 同じアビリティが別スロットに入っていたら空にする（1つのアビリティは1スロットだけ）
 	for (FName& Existing : HotbarSlots)
@@ -163,6 +176,9 @@ bool UAbilityComponent::TryCastAbility(FName AbilityID, AActor* TargetActor)
 	FAbilityData* Data = AbilityDataTable->FindRow<FAbilityData>(AbilityID, TEXT("AbilityCast"));
 	if (!Data) return false;
 
+	// パッシブは習得中ずっと自動で効果が乗るもので、発動操作の対象ではない
+	if (Data->bIsPassive) return false;
+
 	if (RecastTimers.Contains(AbilityID))
 	{
 		return false;
@@ -178,8 +194,14 @@ bool UAbilityComponent::TryCastAbility(FName AbilityID, AActor* TargetActor)
 	// =========================================================
 	AActor* FinalTarget = TargetActor;
 
+	// 自分自身が対象のアビリティは、ロックオン対象や引数を無視して常に自分を対象にする
+	// （これにより下の射程チェックも FinalTarget == GetOwner() でスキップされる）
+	if (Data->TargetType == EAbilityTargetType::Self)
+	{
+		FinalTarget = GetOwner();
+	}
 	// 引数の TargetActor が空の場合、オーナー（キャラクター）が現在ロックオンしているターゲットを適用
-	if (!FinalTarget)
+	else if (!FinalTarget)
 	{
 		if (AMyProject1Character* OwnerChar = Cast<AMyProject1Character>(GetOwner()))
 		{
@@ -374,7 +396,12 @@ void UAbilityComponent::ExecuteAbility()
 				{
 					AMyProject1Character* TargetChar = Cast<AMyProject1Character>(AttackTarget);
 
-					if (!TargetChar || !TargetChar->IsDead())
+					// 防御側のガード／カウンターで攻撃が無効になったら、この技のダメージ処理は行わない（多段技でも判定は技ごとに1回）
+					AMyProject1Character* AttackerChar = Cast<AMyProject1Character>(GetOwner());
+					const bool bNegatedByDefense = TargetChar && AttackerChar && TargetChar != AttackerChar && !TargetChar->IsDead()
+						&& TargetChar->TryDefendIncomingAttack(AttackerChar, EAbilityDefenseScope::PlusAbilityAttack);
+
+					if (!bNegatedByDefense && (!TargetChar || !TargetChar->IsDead()))
 					{
 						FCharacterStats& TargetStats = TargetInterface->GetCharacterStats();
 						FString TargetName = TargetStats.NPCName;
@@ -495,6 +522,14 @@ void UAbilityComponent::ExecuteAbility()
 				AMyProject1Character* TargetChar = Cast<AMyProject1Character>(EffectTarget);
 				if (TargetChar && TargetChar->IsDead()) continue;
 
+				// 防御側のガード／カウンターで攻撃が無効になったら、この効果のダメージは与えない
+				AMyProject1Character* AttackerChar = Cast<AMyProject1Character>(GetOwner());
+				if (TargetChar && AttackerChar && TargetChar != AttackerChar
+					&& TargetChar->TryDefendIncomingAttack(AttackerChar, EAbilityDefenseScope::PlusAbilityAttack))
+				{
+					continue;
+				}
+
 				float BaseDamage = FMath::Abs(Effect.EffectAmount);
 				FCharacterStats& CasterStats = RpgInterface->GetCharacterStats();
 				float FinalDamage = BaseDamage + (CasterStats.AttackPower * 1.5f);
@@ -547,6 +582,17 @@ void UAbilityComponent::ExecuteAbility()
 				}
 
 				TargetInterface->NotifyStatsChanged();
+			}
+		}
+
+		// =========================================================
+		// --- 2. 効果の適用 C：数秒間のガード／カウンターの構え ---
+		// =========================================================
+		if (Data->Stance != EAbilityStance::None)
+		{
+			if (AMyProject1Character* StanceOwner = Cast<AMyProject1Character>(GetOwner()))
+			{
+				StanceOwner->StartDefenseStance(Data->Stance, Data->StanceDuration, Data->DefenseScope, Data->StanceBuffID, Data->AbilityName);
 			}
 		}
 	}

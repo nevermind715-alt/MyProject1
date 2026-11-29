@@ -62,8 +62,8 @@ public:
 	bool CancelQuest(FName QuestID);
 
 	/** 敗北などでクエストを失敗扱いにする（C++専用）。進行中でなければ何もせずfalse。
-	    CancelQuestと同じ後始末（ActiveQuestsから除去・ObjectiveClearedFlag解除、再受注可）に加えて、
-	    ログ「依頼を失敗した…」とFailurePenaltyStat等のペナルティ適用を行う。AcceptFlagの解除は呼び出し側の責務 */
+	    CancelQuestと同じ後始末（ActiveQuestsから除去・ObjectiveClearedFlag/AcceptFlag解除、再受注可）に加えて、
+	    ログ「依頼を失敗した…」とFailurePenaltyStat等のペナルティ適用を行う */
 	bool FailQuest(FName QuestID);
 
 	/** 目的達成の有無に関わらず、進行中（または報告待ち）のクエストを強制的にクリアする（C++専用）。
@@ -140,6 +140,10 @@ private:
 	    受注・報告・放棄・（Delivery討伐パートの）討伐完了時に呼び、周回でのNPCSpawner再武装を
 	    ダイアログ／CompletionRemoveFlagの手動設定なしで成立させる */
 	void ClearObjectiveClearedFlag(const FQuestData& Data) const;
+
+	/** AcceptFlag（受注で立つフラグ。QuestItemPointのRequiredFlag等に使う）をプレイヤーから外す共通処理。
+	    放棄・失敗・期限切れで受注状態が解消される時に呼び、受注連動のQuestItemPointが残らないようにする */
+	void ClearAcceptFlag(const FQuestData& Data) const;
 
 	/** 目的達成（ObjectiveCleared遷移）直後に呼ぶ。bAutoReportOnObjectiveCleared（Delivery以外）なら次のティックでReportQuestする。
 	    遷移箇所はActiveQuestsのrange-for内のため、ReportQuestのRemoveAtでイテレータが壊れないよう即時には呼ばない */

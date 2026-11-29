@@ -312,6 +312,13 @@ public:
 	UPROPERTY()
 	class UMyProject1SaveGame* PendingLoadSaveGame = nullptr;
 
+	/** 別マップへのワープでキャラクターが作り直される間だけ、時限バフ（アイコンと期限管理）を預かる。
+	 *  新しいキャラクターのBeginPlay（RestoreTimedBuffsFromLevelTravel）が引き取ってクリアする。セーブ対象ではない */
+	UPROPERTY()
+	TArray<FActiveBuff> CarriedActiveBuffs;
+
+	TArray<FPendingBuffExpiry> CarriedBuffExpiries;
+
 	/** 手動セーブスロットの数（"SaveSlot1"〜"SaveSlot8"）。オートセーブスロットはこれとは別に1つ持つ。 */
 	static constexpr int32 NumManualSaveSlots = 8;
 
@@ -465,6 +472,13 @@ public:
 	 *  （FDialogData::LoopAnimEventIDで会話と並行再生しているループを、暗転ナレーション中や会話終了時に止める用途）。
 	 *  再生中のStepチェーンが無ければ何もしない */
 	void StopAnimSequenceEventImmediately();
+
+	/** 再生中のPlayAnimSequenceEvent（Stepチェーン）の現在のStepを、設定時間（Duration/モンタージュ終了）を待たずに
+	 *  切り上げて次のStepへ進める（C++専用。スペース/クリックでのスキップ用）。通常のStep切り替えと同じ暗転を挟む。
+	 *  最終Stepで呼ぶと、通常の全Step完了と同じ経路でイベント全体を終わらせる。
+	 *  連打対策として、以下の場合は何もしない：再生中でない・保持再生（LoopAnimEventID）中・既に次Step（または終了）への暗転が
+	 *  始まっている・Step開始直後で、BP側の明転がまだ続いている間（暗転の再要求で暗転演出が崩れるのを防ぐ） */
+	void SkipCurrentAnimEventStep();
 
 	/** PlayAnimSequenceEventの「止められるまで保持」版（C++専用。開始前の暗転は挟まない）。
 	 *  DT_AnimEventsのStep設定（bLoop/Duration）に関わらず、先頭ステップのモンタージュ（Extra参加者を含む）を止められるまで
@@ -677,6 +691,10 @@ private:
 	// WarpFadeOutDuration秒後（画面が真っ暗になったタイミング）でPendingAnimEventNextStepIndexへ切り替える
 	int32 PendingAnimEventNextStepIndex = INDEX_NONE;
 	FTimerHandle AnimEventStepTransitionTimerHandle;
+
+	// SkipCurrentAnimEventStepを受け付けない期限（FPlatformTime::Seconds基準）。PlayAnimEventStepで各Stepの開始時に
+	// 「今 + WarpFadeInDuration」へ更新する。Step切り替え後の明転が終わる前にスキップされて、明転中に暗転を再要求するのを防ぐ
+	double AnimEventSkipBlockedUntilSeconds = 0.0;
 
 	// 非ループステップ用：Montage自体の残り再生時間がWarpFadeOutDuration秒を切ったタイミングで暗転を
 	// 開始するためのタイマー。Montage_SetBlendingOutDelegate（Montage自身の短いBlendOutTime基準）だと、

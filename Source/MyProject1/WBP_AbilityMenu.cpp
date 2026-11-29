@@ -160,11 +160,24 @@ void UWBP_AbilityMenu::RefreshDetail()
 	if (Txt_Description) Txt_Description->SetText(Data->Description);
 	if (Txt_Detail)
 	{
-		Txt_Detail->SetText(FText::FromString(FString::Printf(
-			TEXT("スタミナ %.0f / TP %d / 詠唱 %.1f秒 / リキャスト %.1f秒"),
-			Data->CostStamina, Data->CostTP, Data->CastTime, Data->RecastTime)));
+		if (Data->bIsPassive)
+		{
+			Txt_Detail->SetText(NSLOCTEXT("WBP_AbilityMenu", "DetailPassive", "パッシブ（習得している間、常に発動）"));
+		}
+		else
+		{
+			Txt_Detail->SetText(FText::FromString(FString::Printf(
+				TEXT("スタミナ %.0f / TP %d / 詠唱 %.1f秒 / リキャスト %.1f秒"),
+				Data->CostStamina, Data->CostTP, Data->CastTime, Data->RecastTime)));
+		}
 	}
-	if (Txt_Hint)
+	if (Txt_Hint && Data->bIsPassive)
+	{
+		Txt_Hint->SetText(FText::Format(
+			NSLOCTEXT("WBP_AbilityMenu", "HintPassive", "「{0}」はパッシブです。習得している間、自動で効果が発動するため、スロットへの割り当ては不要です。"),
+			FText::FromString(Data->AbilityName)));
+	}
+	else if (Txt_Hint)
 	{
 		Txt_Hint->SetText(FText::Format(
 			NSLOCTEXT("WBP_AbilityMenu", "HintSelected", "「{0}」を選択中。割り当てたいスロットをクリックしてください。\n（何もない所をクリックすると選択を解除します。解除してから割り当て済みのスロットをクリックすると、そのスロットを外せます）"),

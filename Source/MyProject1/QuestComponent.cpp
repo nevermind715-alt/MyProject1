@@ -85,6 +85,17 @@ void UQuestComponent::ClearObjectiveClearedFlag(const FQuestData& Data) const
 	}
 }
 
+void UQuestComponent::ClearAcceptFlag(const FQuestData& Data) const
+{
+	if (Data.AcceptFlag.IsNone()) return;
+
+	// RemoveFlagは持っていた場合のみOnFlagRemovedを通知するので、RequiredFlagにしているQuestItemPoint等が自動で非表示になる
+	if (AMyProject1Character* OwnerChar = Cast<AMyProject1Character>(GetOwner()))
+	{
+		OwnerChar->RemoveFlag(Data.AcceptFlag);
+	}
+}
+
 void UQuestComponent::TryAutoReport(const FQuestData& Data, FName QuestID)
 {
 	if (!Data.bAutoReportOnObjectiveCleared) return;
@@ -427,6 +438,9 @@ bool UQuestComponent::CancelQuest(FName QuestID)
 
 				// 放棄した場合も対象出現トリガー(ObjectiveClearedFlag)は残さない（周回・別受注の妨げになるため）
 				ClearObjectiveClearedFlag(Data);
+
+					// 受注連動のQuestItemPoint等が残らないよう、受注で立てたAcceptFlagも外す
+					ClearAcceptFlag(Data);
 			}
 		}
 
@@ -456,6 +470,7 @@ bool UQuestComponent::FailQuest(FName QuestID)
 		if (GetQuestData(QuestID, Data))
 		{
 			ClearObjectiveClearedFlag(Data);
+			ClearAcceptFlag(Data);
 
 			if (Data.FailurePenaltyStat != ETargetStat::None && Data.FailurePenaltyAmount != 0.0f)
 			{
@@ -1110,8 +1125,9 @@ void UQuestComponent::CheckQuestTimeLimits()
 		// --- 強制失敗処理（放棄=CancelQuestと同じ後始末。CompletedQuests/EverCompletedには積まない＝条件を満たせば再受注可） ---
 		const FName FailedID = Progress.QuestID;
 
-		// 対象出現トリガー(ObjectiveClearedFlag)を残さない
+		// 対象出現トリガー(ObjectiveClearedFlag)と受注連動のAcceptFlagを残さない
 		ClearObjectiveClearedFlag(Data);
+		ClearAcceptFlag(Data);
 
 		ActiveQuests.RemoveAt(i);
 		bAnyFailed = true;

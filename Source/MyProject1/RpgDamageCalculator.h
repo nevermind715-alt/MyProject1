@@ -19,4 +19,15 @@ public:
 		float SkillCriticalBonus = 0.0f,
 		float AbilityDValue = 0.0f
 	);
+
+	// CalculateDamageの本体。bForceHitがtrueなら命中判定を飛ばして必ず命中する（カウンターの反撃用）。
+	// 既存のCalculateDamage（Blueprintから呼ばれている可能性がある）のピンを変えないよう、C++専用の別関数にしている
+	static FDamageResult CalculateDamageEx(
+		const FCharacterStats& AttackerStats,
+		const FCharacterStats& DefenderStats,
+		float SkillDamageMultiplier,
+		float SkillCriticalBonus,
+		float AbilityDValue,
+		bool bForceHit
+	);
 };

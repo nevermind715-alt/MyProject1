@@ -181,6 +181,15 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Spawner Overrides|Base Stats")
 	FString SpawnerNPCName = TEXT("Goblin");
 
+	/** trueなら、スポーンする敵が倒された時の基本経験値（MyStats.ExperienceReward）をExperienceRewardOverrideで置き換える。
+	    実際に入る経験値は、この値にプレイヤーとのレベル差補正をかけたもの */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Spawner Overrides|Base Stats")
+	bool bOverrideExperienceReward = false;
+
+	/** bOverrideExperienceReward時に使う基本経験値 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Spawner Overrides|Base Stats", meta = (EditCondition = "bOverrideExperienceReward", ClampMin = "0", UIMin = "0"))
+	int32 ExperienceRewardOverride = 50;
+
 	//ステータス補正値（ここで設定した数値がプラス・マイナスされます）
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Spawner Overrides|Stat Bonus")
 	FStatBonus SpawnerStatBonus;

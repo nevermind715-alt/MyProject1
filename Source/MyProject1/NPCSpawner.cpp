@@ -212,6 +212,11 @@ void ANPCSpawner::SpawnEnemy()
 		SpawnedEnemy->MyStats.Accuracy += SpawnerStatBonus.Accuracy;
 		SpawnedEnemy->MyStats.Evasion += SpawnerStatBonus.Evasion;
 
+		if (bOverrideExperienceReward)
+		{
+			SpawnedEnemy->MyStats.ExperienceReward = ExperienceRewardOverride;
+		}
+
 		SpawnedEnemy->RecalculateFatigueAdjustedCombatStats();
 
 		SpawnedEnemy->MyStats.HP = SpawnedEnemy->MyStats.MaxHP;
@@ -418,18 +423,9 @@ void ANPCSpawner::OnEnemyDefeatedPlayer()
 		{
 			if (UQuestComponent* QuestComp = PlayerChar->FindComponentByClass<UQuestComponent>())
 			{
-				// FailQuest自身はObjectiveClearedFlagしか外さない。受注で立てたAcceptFlagも外すことで、
-				// それをRequiredFlagにしているQuestItemPoint等が既存の仕組み（OnFlagRemoved）で自動的に非表示になり、
-				// セーブ／レベル遷移をまたいでも復活しない
-				FQuestData QuestData;
-				const bool bHasData = QuestComp->GetQuestData(FailQuestIDOnPlayerDefeat, QuestData);
-
+				// FailQuestがAcceptFlagも外すので、それをRequiredFlagにしているQuestItemPoint等は
+				// 既存の仕組み（OnFlagRemoved）で自動的に非表示になり、セーブ／レベル遷移をまたいでも復活しない
 				QuestComp->FailQuest(FailQuestIDOnPlayerDefeat);
-
-				if (bHasData && !QuestData.AcceptFlag.IsNone())
-				{
-					PlayerChar->RemoveFlag(QuestData.AcceptFlag);
-				}
 			}
 		}
 

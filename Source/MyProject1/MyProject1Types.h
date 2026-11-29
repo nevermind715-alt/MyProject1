@@ -458,6 +458,19 @@ struct FCharacterStats
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Stats|RateBonus")
 	float StaminaRecoveryRateBonus = 0.0f;
 
+	// --- 習得パッシブ／装備等から合算される、通常攻撃の追加回数・防御の発動率（％。100なら必ず発動） ---
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Stats|RateBonus")
+	float DoubleAttackChanceBonus = 0.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Stats|RateBonus")
+	float TripleAttackChanceBonus = 0.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Stats|RateBonus")
+	float GuardChanceBonus = 0.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Stats|RateBonus")
+	float CounterChanceBonus = 0.0f;
+
 	// --- 予備・カスタムステータス枠 ---
 	// 好きな名前（FName）と数値（float）を自由にペアにして追加できるリスト
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Stats|Extra")
@@ -675,7 +688,11 @@ enum class ETargetStat : uint8
 	AttackSpeedRate UMETA(DisplayName = "攻撃速度％ (AttackSpeedRate)"),
 	StaminaRecoveryRate UMETA(DisplayName = "スタミナ回復速度％ (StaminaRecoveryRate)"),
 	Frustration UMETA(DisplayName = "欲求不満度 (Frustration)"),
-	Karma       UMETA(DisplayName = "カルマ (Karma)")
+	Karma       UMETA(DisplayName = "カルマ (Karma)"),
+	DoubleAttackChance  UMETA(DisplayName = "ダブルアタック発動率％ (DoubleAttackChance)"),
+	TripleAttackChance  UMETA(DisplayName = "トリプルアタック発動率％ (TripleAttackChance)"),
+	GuardChance         UMETA(DisplayName = "ガード発動率％ (GuardChance)"),
+	CounterChance       UMETA(DisplayName = "カウンター発動率％ (CounterChance)")
 };
 
 // Stats to Changeで変化させる対象。NPCを選ぶと、会話相手であるそのNPC自身のMyStats（個体ごとのFavor/Hostility等）を書き換える
@@ -775,6 +792,25 @@ enum class EAbilityTargetType : uint8
 	AreaOfEffect  UMETA(DisplayName = "範囲（AoE）")
 };
 
+// --- ガード／カウンターが対抗できる攻撃の範囲（数値が大きいほど広い）。
+//     攻撃側の種別を表す時も同じ並びを使う（通常攻撃=0／特殊技=1／アビリティ攻撃=2）---
+UENUM(BlueprintType)
+enum class EAbilityDefenseScope : uint8
+{
+	NormalAttackOnly   UMETA(DisplayName = "通常攻撃のみ"),
+	PlusSpecialAttack  UMETA(DisplayName = "通常攻撃＋特殊技"),
+	PlusAbilityAttack  UMETA(DisplayName = "通常攻撃＋特殊技＋アビリティ攻撃")
+};
+
+// --- 手動発動アビリティが数秒間とる構え ---
+UENUM(BlueprintType)
+enum class EAbilityStance : uint8
+{
+	None     UMETA(DisplayName = "なし"),
+	Guard    UMETA(DisplayName = "ガード（受けるダメージを0にする）"),
+	Counter  UMETA(DisplayName = "カウンター（攻撃を無効にして必中で反撃）")
+};
+
 // --- アビリティの設計図（データテーブルの1行分） ---
 USTRUCT(BlueprintType)
 struct FAbilityData : public FTableRowBase
@@ -866,6 +902,31 @@ struct FAbilityData : public FTableRowBase
 	// プレイヤーがこのレベルに達すると自動で習得する。0ならレベルアップでは習得しない（クエスト報酬などで習得させる）
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Learn", meta = (ClampMin = "0"))
 	int32 LearnLevel = 0;
+
+	// --- パッシブ ---
+	/** チェックすると「パッシブ」になる。習得している間ずっとEffectsの補正が自動で乗り、ホットバーには割り当てられない（発動操作も不要）。
+	    ダブル／トリプルアタック・ガード・カウンターは、EffectsにETargetStatの該当項目（発動率％をEffectAmountに入れる）を入れて作る。
+	    同じ項目を持つパッシブを複数習得している場合、発動率は合算される */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Passive")
+	bool bIsPassive = false;
+
+	/** ガード／カウンターが対抗できる攻撃の範囲。パッシブのEffectsにGuardChance／CounterChanceがある時、または下のStanceを使う時に意味を持つ
+	    （パッシブを複数習得している場合は、その項目を持つものの中で最も広い範囲が使われる） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Passive")
+	EAbilityDefenseScope DefenseScope = EAbilityDefenseScope::NormalAttackOnly;
+
+	// --- 手動発動の構え（パッシブではない通常アビリティ用。TargetTypeは「自分自身」にする） ---
+	/** 発動すると、StanceDuration秒の間ガード／カウンターが必ず発動する構えをとる */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Stance")
+	EAbilityStance Stance = EAbilityStance::None;
+
+	/** 構えを保つ時間（現実の秒） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Stance", meta = (EditCondition = "Stance != EAbilityStance::None", ClampMin = "0.1"))
+	float StanceDuration = 5.0f;
+
+	/** 構え中に画面へ出すバフアイコンのBuffID（DT_Buffsの行名。空欄ならアイコンなし） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Stance", meta = (EditCondition = "Stance != EAbilityStance::None"))
+	FName StanceBuffID;
 };
 
 // 食品由来のバフの区分（食べ物は同時に1つまで、飲み物はアイコンを1つに統合するための判別用）
@@ -903,6 +964,17 @@ struct FActiveBuff
 	// 期限切れになった使用分の効果・アイコンだけを正しく取り除くために使う）
 	UPROPERTY(BlueprintReadOnly, Category = "Buff")
 	int32 StackID = 0;
+};
+
+// 時限バフの期限切れ待ち1件分（保存対象外。別マップへのワープ時のみGameInstanceへ預けて新しいキャラクターへ引き継ぐ）
+// ※UObject参照を持たないリフレクション無しの構造体
+struct FPendingBuffExpiry
+{
+	FString ItemName;
+	TArray<FItemEffect> Effects;
+	int32 StackID = 0;
+	/** 期限切れになるゲーム内累計分（TotalElapsedDays*1440 + CurrentTimeInMinutes 基準） */
+	double ExpireAtMinute = 0.0;
 };
 
 
@@ -2134,6 +2206,13 @@ struct FEventDefinition : public FTableRowBase
 	// 成立（クリア）時のみ対象で、FailureActionsは常に共通
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Event")
 	TArray<FEventAction> SuccessActions2;
+
+	// 成立（クリア）時、SuccessActions／SuccessActions2の実行後、戻り先への移動と明転が終わってから最後に始める会話の行名
+	// （GameInstanceのDialogDataTableの行）。空欄なら何もしない。失敗時（FailureActions）は対象外。
+	// 実体はActionType=StartDialogと同じ予約の仕組み（PendingEventDialogRowName）を使うため、
+	// SuccessActions側にもStartDialogがある場合は、こちらが後から上書きして優先される
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Event")
+	FName ClearDialogRowName;
 
 	// 失敗時に実行するアクション群（失敗の判定自体は施設側のBP等からResolveActiveEvent(false)を呼んで通知する）
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Event")

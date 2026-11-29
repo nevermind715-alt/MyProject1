@@ -327,6 +327,9 @@ void AMyProject1Character::BeginPlay()
 			GameInst->ApplyPendingWarp(this);
 			bRestoredFromSnapshot = GameInst->ApplyPendingCharacterLoad(this);
 
+			// 別マップワープで預かっていた時限バフを引き継ぐ（下の初回時間通知で、期限が過ぎていれば即座に解除される）
+			RestoreTimedBuffsFromLevelTravel();
+
 			// イベント分岐で敗北→別レベルの施設へワープしてきた場合、直前（HP0）のスナップショットが
 			// そのまま復元されただけの状態になるため、到着時にHP・Staminaを全快させる
 			// （bIsDeadは新規生成でfalseのまま）
@@ -489,6 +492,15 @@ void AMyProject1Character::SetupPlayerInputComponent(UInputComponent* PlayerInpu
 				HotbarActions.Add(Action);
 				HotbarMappingContext->MapKey(Action, HotbarKeys[SlotIndex]);
 			}
+
+			// 左クリック：AnimEvent再生中のStepスキップ（スペースはJumpAction→OnActionKeyPressed側で処理）
+			AnimEventSkipClickAction = NewObject<UInputAction>(this, TEXT("AnimEventSkipClickAction"));
+			HotbarMappingContext->MapKey(AnimEventSkipClickAction, EKeys::LeftMouseButton);
+		}
+
+		if (AnimEventSkipClickAction)
+		{
+			EnhancedInputComponent->BindAction(AnimEventSkipClickAction, ETriggerEvent::Started, this, &AMyProject1Character::OnAnimEventSkipPressed);
 		}
 
 		for (int32 SlotIndex = 0; SlotIndex < HotbarActions.Num(); ++SlotIndex)
@@ -509,10 +521,27 @@ void AMyProject1Character::SetupPlayerInputComponent(UInputComponent* PlayerInpu
 
 }
 
+void AMyProject1Character::OnAnimEventSkipPressed()
+{
+	if (!bAnimEventInputLocked) return;
+
+	if (UMyProject1GameInstance* GameInst = Cast<UMyProject1GameInstance>(GetGameInstance()))
+	{
+		GameInst->SkipCurrentAnimEventStep();
+	}
+}
+
 void AMyProject1Character::OnActionKeyPressed()
 {
-	// 会話中・カットシーン中・AnimEvent再生中などの操作ロック中は何もしない
-	if (bIsInputLocked || bAnimEventInputLocked) return;
+	// AnimEvent再生中のスペースは、現在のStepを飛ばして次のStepへ進める（操作ロック中だが、これだけは受け付ける）
+	if (bAnimEventInputLocked)
+	{
+		OnAnimEventSkipPressed();
+		return;
+	}
+
+	// 会話中・カットシーン中などの操作ロック中は何もしない
+	if (bIsInputLocked) return;
 
 	if (!CurrentTarget) return;
 
@@ -636,6 +665,9 @@ void AMyProject1Character::DebugLearnAllAbilities()
 	{
 		AbilityComp->LearnAbility(RowName);
 	}
+
+	// 習得したパッシブの補正を反映する
+	RefreshEquipmentStats();
 }
 
 void AMyProject1Character::DebugSetRank(const FString& RankRowName)
@@ -1942,6 +1974,109 @@ void AMyProject1Character::HandleDefeatWithoutEvent()
 }
 
 
+// 発動率（％）を抽選する。0以下なら必ず外れ、100以上なら必ず当たる（FRandは0以上1未満）
+static bool RollPercentChance(float ChancePercent)
+{
+	return ChancePercent > 0.0f && FMath::FRand() * 100.0f < ChancePercent;
+}
+
+void AMyProject1Character::PlayAutoAttackMontage(UAnimMontage* Montage)
+{
+	// 前の連続攻撃の予約が残っていても、新しい通常攻撃から数え直す
+	GetWorldTimerManager().ClearTimer(ExtraHitTimerHandle);
+	RemainingExtraAttackHits = 0;
+	ExtraHitMontage = nullptr;
+	bAttackHitSinceLastPlay = false;
+
+	// カウンターの反撃は常に1回だけ。それ以外はトリプル→ダブルの順に抽選する
+	// （1発目も連続攻撃の速さで再生したいので、再生より先に抽選する）
+	int32 ExtraHits = 0;
+	if (!bCounterAttackPending)
+	{
+		if (RollPercentChance(MyStats.TripleAttackChanceBonus))
+		{
+			ExtraHits = 2;
+		}
+		else if (RollPercentChance(MyStats.DoubleAttackChanceBonus))
+		{
+			ExtraHits = 1;
+		}
+	}
+
+	// 連続攻撃の時は、モンタージュ1回分がExtraHitDuration秒で終わる速さを目指し、ExtraHitMaxPlayRateを上限にする（遅くはしない）。
+	// 上限で間に合わない分は、ExtraHitDuration秒ごとのタイマーで次の再生を始める時にモーションが途中で切れる。
+	// 1発目から同じ速さで再生するので、ヒットの間隔がそろう
+	float PlayRate = 1.0f;
+	if (ExtraHits > 0)
+	{
+		ExtraHitPlayRate = FMath::Clamp(Montage->GetPlayLength() / ExtraHitDuration, 1.0f, ExtraHitMaxPlayRate);
+		PlayRate = ExtraHitPlayRate;
+	}
+
+	if (PlayAnimMontage(Montage, PlayRate) <= 0.0f)
+	{
+		// 再生できなかった（終了通知も来ない）ので、追加再生の予約もしない
+		return;
+	}
+
+	if (ExtraHits > 0)
+	{
+		RemainingExtraAttackHits = ExtraHits;
+		ExtraHitMontage = Montage; // ExtraHitDuration秒後にこのモンタージュを同じ速さで頭から再生し直す
+
+		if (IsPlayerControlled())
+		{
+			OnReceiveLogMessage(ExtraHits >= 2 ? TEXT("トリプルアタック！") : TEXT("ダブルアタック！"), ELogMessageType::Default);
+		}
+
+		GetWorldTimerManager().SetTimer(ExtraHitTimerHandle, this, &AMyProject1Character::ContinueExtraAttackHit, ExtraHitDuration, false);
+	}
+}
+
+void AMyProject1Character::ContinueExtraAttackHit()
+{
+	UAnimMontage* Montage = ExtraHitMontage;
+	const AMyProject1Character* TargetChar = Cast<AMyProject1Character>(CurrentTarget);
+
+	// 続けられない状況（死亡・特殊技に切り替わった・相手が倒れた）なら、残りの連続攻撃は取りやめる
+	if (!Montage || RemainingExtraAttackHits <= 0 || bIsDead || bIsUsingSpecialAttack || !TargetChar || TargetChar->IsDead())
+	{
+		RemainingExtraAttackHits = 0;
+		ExtraHitMontage = nullptr;
+		return;
+	}
+
+	// 前のモーションをここで途中で切る。ダメージ判定のアニメ通知がそれまでに来ていなければ、ここで補ってヒット数を保証する
+	if (!bAttackHitSinceLastPlay)
+	{
+		OnAttackHit();
+
+		// 補った一撃で相手が倒れたなら、続きの再生はしない
+		const AMyProject1Character* TargetAfterHit = Cast<AMyProject1Character>(CurrentTarget);
+		if (!TargetAfterHit || TargetAfterHit->IsDead())
+		{
+			RemainingExtraAttackHits = 0;
+			ExtraHitMontage = nullptr;
+			return;
+		}
+	}
+	bAttackHitSinceLastPlay = false;
+
+	--RemainingExtraAttackHits;
+	PlayAnimMontage(Montage, ExtraHitPlayRate);
+
+	if (RemainingExtraAttackHits > 0)
+	{
+		GetWorldTimerManager().SetTimer(ExtraHitTimerHandle, this, &AMyProject1Character::ContinueExtraAttackHit, ExtraHitDuration, false);
+	}
+	else
+	{
+		// 最後の攻撃。このモーションが終わる頃から通常の攻撃間隔を数え直す（特殊技の終了処理と同じ扱い）
+		ExtraHitMontage = nullptr;
+		LastAttackTime = GetWorld()->GetTimeSeconds() + Montage->GetPlayLength() / ExtraHitPlayRate;
+	}
+}
+
 void AMyProject1Character::PerformAutoAttack()
 {
 	// 特殊技のモーション中は、呼び出し元（Tick／BTタスク問わず）に関係なく
@@ -1962,7 +2097,7 @@ void AMyProject1Character::PerformAutoAttack()
 
 		if (SelectedMontage)
 		{
-			PlayAnimMontage(SelectedMontage);
+			PlayAutoAttackMontage(SelectedMontage);
 			return; // 正常に再生されたので終了
 		}
 	}
@@ -1970,8 +2105,8 @@ void AMyProject1Character::PerformAutoAttack()
 	// アニメーション再生
 	if (AttackMontage)
 	{
-		// モンタージュを再生
-		PlayAnimMontage(AttackMontage);
+		// モンタージュを再生（ダブル／トリプルアタックの抽選もここで行う）
+		PlayAutoAttackMontage(AttackMontage);
 
 		// ※ここでダメージ計算はしません！
 		// アニメーション中の「特定の瞬間」に OnAttackHit が呼ばれるのを待ちます。
@@ -1986,10 +2121,39 @@ void AMyProject1Character::PerformAutoAttack()
 // アニメーションの「剣が当たった瞬間」に呼ばれる関数
 void AMyProject1Character::OnAttackHit()
 {
-	if (!CurrentTarget) return;
+	// 連続攻撃でモーションを途中で切る時に、この再生分の判定が済んでいるかを見分けるための記録
+	bAttackHitSinceLastPlay = true;
 
-	AMyProject1Character* EnemyChar = Cast<AMyProject1Character>(CurrentTarget);
+	// カウンターの反撃（TryDefendIncomingAttackが予約したもの）は、直前に攻撃してきた相手を必中で攻撃する。
+	// 予約は1回きりで、期限切れや相手が倒れている場合は通常どおりCurrentTargetへの攻撃として扱う
+	AActor* HitTarget = CurrentTarget;
+	bool bIsCounterHit = false;
+	if (bCounterAttackPending)
+	{
+		bCounterAttackPending = false;
+
+		AMyProject1Character* CounterTarget = Cast<AMyProject1Character>(CounterAttackTarget.Get());
+		if (CounterTarget && !CounterTarget->IsDead() && GetWorld()->GetTimeSeconds() <= CounterAttackPendingUntil)
+		{
+			HitTarget = CounterTarget;
+			bIsCounterHit = true;
+		}
+	}
+
+	if (!HitTarget) return;
+
+	AMyProject1Character* EnemyChar = Cast<AMyProject1Character>(HitTarget);
 	if (!EnemyChar) return;
+
+	// 防御側のガード／カウンターで攻撃が無効になったら、ダメージ処理はしない（反撃自身は防御の対象外）
+	if (!bIsCounterHit)
+	{
+		const EAbilityDefenseScope AttackKind = bIsUsingSpecialAttack ? EAbilityDefenseScope::PlusSpecialAttack : EAbilityDefenseScope::NormalAttackOnly;
+		if (EnemyChar->TryDefendIncomingAttack(this, AttackKind))
+		{
+			return;
+		}
+	}
 
 	// MyStats.AttackPower/DefensePowerは常に疲労デバフ込みの値が入っているので、そのまま使えばよい
 	// （以前はここで一時的に差し替え→戻す処理をしていたが、RecalculateFatigueAdjustedCombatStatsにより不要になった）
@@ -2005,11 +2169,13 @@ void AMyProject1Character::OnAttackHit()
 	}
 
 	// 1. ダメージ計算を実行
-	FDamageResult Result = URpgDamageCalculator::CalculateDamage(
+	FDamageResult Result = URpgDamageCalculator::CalculateDamageEx(
 		this->MyStats,
 		EnemyChar->MyStats,
 		SkillMultiplier,
-		SkillCritBonus
+		SkillCritBonus,
+		0.0f,
+		bIsCounterHit // カウンターの反撃は命中判定を飛ばして必ず当てる
 	);
 
 	// 2. 判定に基づいてSEを選択
@@ -2108,7 +2274,7 @@ void AMyProject1Character::OnAttackHit()
 
 		// クリティカルかどうかに応じて「ダメージタイプ」を切り替える
 		TSubclassOf<UDamageType> DmgTypeClass = Result.bIsCritical ? UCriticalDamageType::StaticClass() : UDamageType::StaticClass();
-		UGameplayStatics::ApplyDamage(CurrentTarget, Result.DamageAmount, GetController(), this, DmgTypeClass);
+		UGameplayStatics::ApplyDamage(HitTarget, Result.DamageAmount, GetController(), this, DmgTypeClass);
 	}
 	else
 	{
@@ -2138,7 +2304,7 @@ void AMyProject1Character::OnAttackHit()
 			EnemyChar->OnReceiveLogMessage(EvadeLog, ELogMessageType::Default);
 		}
 
-		UGameplayStatics::ApplyDamage(CurrentTarget, 0.1f, GetController(), this, UDamageType::StaticClass());
+		UGameplayStatics::ApplyDamage(HitTarget, 0.1f, GetController(), this, UDamageType::StaticClass());
 	}
 }
 
@@ -2684,6 +2850,148 @@ void AMyProject1Character::OnMontageEnded(UAnimMontage* Montage, bool bInterrupt
 		// 特殊技が終わった瞬間にディレイタイマーをリセット
 		LastAttackTime = GetWorld()->GetTimeSeconds();
 	}
+
+	// ※ダブル／トリプルアタックの再生し直しはここでは行わない。同じモンタージュを再生し直すと、
+	//   古い再生の「中断」通知がここへ来るため、終了通知では連続攻撃の継続を判断できない（ContinueExtraAttackHitのタイマーで進める）
+}
+
+bool AMyProject1Character::StartCounterAttack(AMyProject1Character* Attacker)
+{
+	// 特殊技のモーション中は通常攻撃で反撃できない（PerformAutoAttackが何もせず、予約だけ残ってしまうため）
+	if (!Attacker || bIsUsingSpecialAttack) return false;
+
+	bCounterAttackPending = true;
+	CounterAttackTarget = Attacker;
+	CounterAttackPendingUntil = GetWorld()->GetTimeSeconds() + 2.0;
+
+	// 攻撃してきた相手の方を向いてから、通常攻撃のモーションで反撃する。
+	// 実際のダメージは、そのモーションのアニメ通知から呼ばれるOnAttackHitが予約を見て必中で与える
+	const FVector ToAttacker = Attacker->GetActorLocation() - GetActorLocation();
+	SetActorRotation(FRotator(0.0f, ToAttacker.Rotation().Yaw, 0.0f));
+
+	PerformAutoAttack();
+	return true;
+}
+
+bool AMyProject1Character::TryDefendIncomingAttack(AMyProject1Character* Attacker, EAbilityDefenseScope AttackKind)
+{
+	if (bIsDead || !Attacker || Attacker == this) return false;
+
+	// 攻撃の種別が「対抗できる範囲」に入っている時だけ発動する。構え中は確率100%、それ以外は習得パッシブ／装備の発動率で抽選する
+	const uint8 Kind = static_cast<uint8>(AttackKind);
+	const bool bCounterTriggered =
+		(CounterStance.bActive && Kind <= static_cast<uint8>(CounterStance.Scope))
+		|| (Kind <= static_cast<uint8>(PassiveCounterScope) && RollPercentChance(MyStats.CounterChanceBonus));
+	const bool bGuardTriggered =
+		(GuardStance.bActive && Kind <= static_cast<uint8>(GuardStance.Scope))
+		|| (Kind <= static_cast<uint8>(PassiveGuardScope) && RollPercentChance(MyStats.GuardChanceBonus));
+
+	if (!bCounterTriggered && !bGuardTriggered) return false;
+
+	const FString AttackerName = Attacker->MyStats.NPCName.IsEmpty() ? Attacker->CharacterName : Attacker->MyStats.NPCName;
+
+	// カウンターを優先する（攻撃を無効にした上で反撃までできるため）。反撃を始められない状況ならガードに回る
+	if (bCounterTriggered && StartCounterAttack(Attacker))
+	{
+		if (IsPlayerControlled())
+		{
+			OnReceiveLogMessage(FString::Printf(TEXT("カウンター！ %sの攻撃を無効にして反撃する！"), *AttackerName), ELogMessageType::Default);
+		}
+		return true;
+	}
+
+	if (bGuardTriggered)
+	{
+		// 防いだ場合も、通常のヒット時と同じ攻撃SE（攻撃者のJobのAttackSound）を鳴らす。
+		// 技（PlusAbilityAttack）はAbilityComponent側に元々SE再生が無いため対象外
+		if (AttackKind != EAbilityDefenseScope::PlusAbilityAttack)
+		{
+			if (FJobAttributes* AttackerJobData = Attacker->JobRow.GetRow<FJobAttributes>(Attacker->JobRow.RowName.ToString()))
+			{
+				if (USoundBase* GuardedHitSound = AttackerJobData->AttackSound.LoadSynchronous())
+				{
+					UGameplayStatics::PlaySoundAtLocation(this, GuardedHitSound, Attacker->GetActorLocation());
+				}
+			}
+		}
+
+		if (IsPlayerControlled())
+		{
+			OnReceiveLogMessage(FString::Printf(TEXT("ガード！ %sの攻撃を防いだ！"), *AttackerName), ELogMessageType::Default);
+		}
+		return true;
+	}
+
+	return false;
+}
+
+void AMyProject1Character::StartDefenseStance(EAbilityStance Stance, float Duration, EAbilityDefenseScope Scope, FName BuffID, const FString& StanceName)
+{
+	if (bIsDead || Stance == EAbilityStance::None || Duration <= 0.0f) return;
+
+	FDefenseStanceState& State = (Stance == EAbilityStance::Guard) ? GuardStance : CounterStance;
+	State.Scope = Scope;
+	State.Name = StanceName;
+
+	// すでに構え中なら、効果時間を延長するだけ（アイコンは増やさない）
+	if (!State.bActive)
+	{
+		State.bActive = true;
+		State.BuffStackID = NextBuffStackID++;
+
+		if (BuffDataTable && !BuffID.IsNone())
+		{
+			if (const FBuffData* BuffRow = BuffDataTable->FindRow<FBuffData>(BuffID, TEXT("DefenseStanceBuffLookup")))
+			{
+				FActiveBuff NewBuff;
+				NewBuff.BuffName = StanceName;
+				NewBuff.BuffIcon = BuffRow->BuffIcon;
+				NewBuff.ExpirationTime = -1.0f; // 期限なし（構えの解除時にEndDefenseStanceが消す）の目印。疲労バフと同じ扱い
+				NewBuff.StackID = State.BuffStackID;
+				ActiveBuffs.Add(NewBuff);
+
+				if (OnBuffListChangedDelegate.IsBound())
+				{
+					OnBuffListChangedDelegate.Broadcast();
+				}
+			}
+			else
+			{
+				UE_LOG(LogTemp, Warning, TEXT("StartDefenseStance: BuffID '%s' がDT_Buffsに見つかりません"), *BuffID.ToString());
+			}
+		}
+	}
+
+	GetWorldTimerManager().SetTimer(State.TimerHandle, FTimerDelegate::CreateUObject(this, &AMyProject1Character::EndDefenseStance, Stance), Duration, false);
+}
+
+void AMyProject1Character::EndDefenseStance(EAbilityStance Stance)
+{
+	FDefenseStanceState& State = (Stance == EAbilityStance::Guard) ? GuardStance : CounterStance;
+	if (!State.bActive) return;
+
+	GetWorldTimerManager().ClearTimer(State.TimerHandle);
+	State.bActive = false;
+
+	// 構えのアイコンを取り除く（StackIDが一致するものだけ）
+	bool bRemovedIcon = false;
+	for (int32 i = ActiveBuffs.Num() - 1; i >= 0; --i)
+	{
+		if (ActiveBuffs[i].StackID == State.BuffStackID)
+		{
+			ActiveBuffs.RemoveAt(i);
+			bRemovedIcon = true;
+		}
+	}
+	if (bRemovedIcon && OnBuffListChangedDelegate.IsBound())
+	{
+		OnBuffListChangedDelegate.Broadcast();
+	}
+
+	if (!bIsDead && IsPlayerControlled())
+	{
+		OnReceiveLogMessage(FString::Printf(TEXT("%sの効果が切れた。"), *State.Name), ELogMessageType::Default);
+	}
 }
 
 void AMyProject1Character::HandleTargetDeath()
@@ -2960,6 +3268,66 @@ void AMyProject1Character::ApplyItemBuffWithKind(FString ItemName, UTexture2D* I
 	Pending.Effects = Effects;
 	Pending.StackID = ThisStackID;
 	Pending.ExpireAtMinute = ExpireAtMinute;
+
+	if (!GameInst->OnInGameTimeChanged.IsAlreadyBound(this, &AMyProject1Character::HandleInGameTimeChangedForBuffs))
+	{
+		GameInst->OnInGameTimeChanged.AddDynamic(this, &AMyProject1Character::HandleInGameTimeChangedForBuffs);
+	}
+
+	if (OnBuffListChangedDelegate.IsBound())
+	{
+		OnBuffListChangedDelegate.Broadcast();
+	}
+}
+
+void AMyProject1Character::StashTimedBuffsForLevelTravel()
+{
+	UMyProject1GameInstance* GameInst = Cast<UMyProject1GameInstance>(GetGameInstance());
+	if (!GameInst) return;
+
+	GameInst->CarriedBuffExpiries = PendingBuffExpiries;
+
+	// 疲労段階バフのアイコン（期限なし）は新しいキャラクターが自分で出し直すので、期限管理のある時限バフのアイコンだけ預ける
+	GameInst->CarriedActiveBuffs.Reset();
+	for (const FActiveBuff& Buff : ActiveBuffs)
+	{
+		if (PendingBuffExpiries.ContainsByPredicate([&Buff](const FPendingBuffExpiry& Entry) { return Entry.StackID == Buff.StackID; }))
+		{
+			GameInst->CarriedActiveBuffs.Add(Buff);
+		}
+	}
+}
+
+void AMyProject1Character::RestoreTimedBuffsFromLevelTravel()
+{
+	UMyProject1GameInstance* GameInst = Cast<UMyProject1GameInstance>(GetGameInstance());
+	if (!GameInst) return;
+
+	TArray<FPendingBuffExpiry> CarriedExpiries = MoveTemp(GameInst->CarriedBuffExpiries);
+	TArray<FActiveBuff> CarriedIcons = MoveTemp(GameInst->CarriedActiveBuffs);
+	GameInst->CarriedBuffExpiries.Reset();
+	GameInst->CarriedActiveBuffs.Reset();
+
+	if (CarriedExpiries.IsEmpty()) return;
+
+	for (const FPendingBuffExpiry& Entry : CarriedExpiries)
+	{
+		// 新しく使ったアイテムのStackIDが、引き継いだものと被らないようにする
+		NextBuffStackID = FMath::Max(NextBuffStackID, Entry.StackID + 1);
+
+		// 「効果中はExtraStatを固定する」効果の固定値は、期限管理と一緒に失われているので作り直す
+		// （ExtraStatの現在値自体は復元済みのMyStatsに固定後の値が入っているため、SetExtraStatでの切り詰めは不要）
+		for (const FItemEffect& Effect : Entry.Effects)
+		{
+			if (Effect.TargetStat == ETargetStat::CustomExtraStat && Effect.bLockExtraStatCeiling && !Effect.ExtraStatName.IsNone())
+			{
+				ExtraStatCeilings.FindOrAdd(Effect.ExtraStatName).Add(Effect.EffectAmount);
+			}
+		}
+	}
+
+	PendingBuffExpiries.Append(MoveTemp(CarriedExpiries));
+	ActiveBuffs.Append(MoveTemp(CarriedIcons));
 
 	if (!GameInst->OnInGameTimeChanged.IsAlreadyBound(this, &AMyProject1Character::HandleInGameTimeChangedForBuffs))
 	{
@@ -5233,6 +5601,45 @@ void AMyProject1Character::RefreshEquipmentStats()
 		}
 	}
 
+	// 2-c2. 習得済みパッシブアビリティのEffectsも同じ仕組みで合算する（習得している間ずっと有効。EffectDurationは無視）。
+	//       ガード／カウンターの対抗範囲は、その効果（GuardChance／CounterChance）を持つパッシブのDefenseScopeのうち最も広いものを使う
+	EAbilityDefenseScope NewPassiveGuardScope = EAbilityDefenseScope::NormalAttackOnly;
+	EAbilityDefenseScope NewPassiveCounterScope = EAbilityDefenseScope::NormalAttackOnly;
+	if (ShouldApplyEquipmentStatBonuses() && AbilityComp)
+	{
+		for (const FName& LearnedAbilityID : AbilityComp->LearnedAbilities)
+		{
+			const FAbilityData* PassiveRow = AbilityComp->FindAbilityData(LearnedAbilityID);
+			if (!PassiveRow || !PassiveRow->bIsPassive) continue;
+
+			for (const FItemEffect& Effect : PassiveRow->Effects)
+			{
+				if (Effect.TargetStat == ETargetStat::CustomExtraStat)
+				{
+					if (!Effect.ExtraStatName.IsNone())
+					{
+						NewExtraStatBonuses.FindOrAdd(Effect.ExtraStatName) += Effect.EffectAmount;
+					}
+				}
+				else
+				{
+					StatBonuses.FindOrAdd(Effect.TargetStat) += Effect.EffectAmount;
+				}
+
+				if (Effect.TargetStat == ETargetStat::GuardChance && PassiveRow->DefenseScope > NewPassiveGuardScope)
+				{
+					NewPassiveGuardScope = PassiveRow->DefenseScope;
+				}
+				else if (Effect.TargetStat == ETargetStat::CounterChance && PassiveRow->DefenseScope > NewPassiveCounterScope)
+				{
+					NewPassiveCounterScope = PassiveRow->DefenseScope;
+				}
+			}
+		}
+	}
+	PassiveGuardScope = NewPassiveGuardScope;
+	PassiveCounterScope = NewPassiveCounterScope;
+
 	auto GetBonus = [&StatBonuses](ETargetStat Stat) -> float
 	{
 		const float* Found = StatBonuses.Find(Stat);
@@ -5351,6 +5758,10 @@ void AMyProject1Character::RefreshEquipmentStats()
 	MyStats.CriticalRateBonus = GetBonus(ETargetStat::CriticalRate);
 	MyStats.AttackSpeedRateBonus = GetBonus(ETargetStat::AttackSpeedRate);
 	MyStats.StaminaRecoveryRateBonus = GetBonus(ETargetStat::StaminaRecoveryRate);
+	MyStats.DoubleAttackChanceBonus = GetBonus(ETargetStat::DoubleAttackChance);
+	MyStats.TripleAttackChanceBonus = GetBonus(ETargetStat::TripleAttackChance);
+	MyStats.GuardChanceBonus = GetBonus(ETargetStat::GuardChance);
+	MyStats.CounterChanceBonus = GetBonus(ETargetStat::CounterChance);
 
 	// 5. STRやVITから派生する戦闘力（攻撃力・防御力・命中率・回避率）を計算
 	// ※AttackPower/DefensePower自体はRecalculateFatigueAdjustedCombatStats()が疲労補正込みで確定させるので、

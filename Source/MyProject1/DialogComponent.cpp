@@ -532,10 +532,12 @@ void UDialogComponent::AdvanceDialog()
 	// 暗転明けに次の行（NextDialogID）が表示されたまま同じ呼び出しでAnimEventが始まるため、ここで止めないと
 	// 再生中のクリック/スペースで会話が先へ進み、次の暗転セリフやイベント抽選が重複して発動してしまう。
 	// 行のLoopAnimEventID（会話中に再生し続ける）はイベント進行中ではないので、この判定の対象外
-	if (const UMyProject1GameInstance* GameInst = Cast<UMyProject1GameInstance>(GetWorld()->GetGameInstance()))
+	if (UMyProject1GameInstance* GameInst = Cast<UMyProject1GameInstance>(GetWorld()->GetGameInstance()))
 	{
 		if (GameInst->IsActiveEventPendingAnimationSequence())
 		{
+			// 会話は進めず、再生中のAnimEventの現在のStepを次へ飛ばす（開始前・暗転中・Step開始直後など飛ばせない場合は何もしない）
+			GameInst->SkipCurrentAnimEventStep();
 			return;
 		}
 	}

@@ -1141,15 +1141,27 @@ void UMyProject1GameInstance::ExecuteWarpProcess()
 		// クエスト・所持品・装備・ステータス（称号フラグ含む）は、レベル移動でキャラクターが
 		// 再生成されると初期値に戻ってしまう。消える前の状態を一時スナップショットとして記憶しておき、
 		// 新しいキャラクターのBeginPlay（ApplyPendingCharacterLoad）に読み戻させる。
-		if (AMyProject1Character* MyChar = Cast<AMyProject1Character>(ReservedPlayer.Get()))
+		//
+		// スナップショットとOpenLevelは次のTickまで遅らせる。暗転セリフの読了後（画面が既に真っ暗）に
+		// 実行した追加アクションのWarpは、BeginWarpFadeがこの関数をその場で同期実行するため、
+		// 同じ呼び出しの中でWarpより後に実行される処理（装備没収・返却、アイテム増減、ステータス変化、フラグ消去等）が
+		// スナップショットに入らず、新しいレベルで消えてしまう。次のTickなら、それらが全て終わった状態を保存できる
+		const TWeakObjectPtr<ACharacter> WeakTravelPlayer = ReservedPlayer;
+		GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(this, [this, WeakTravelPlayer, TargetLevelName]()
 		{
-			if (UMyProject1SaveGame* Snapshot = CapturePlayerStateSnapshot(MyChar))
+			if (AMyProject1Character* MyChar = Cast<AMyProject1Character>(WeakTravelPlayer.Get()))
 			{
-				PendingLoadSaveGame = Snapshot;
-			}
-		}
+				if (UMyProject1SaveGame* Snapshot = CapturePlayerStateSnapshot(MyChar))
+				{
+					PendingLoadSaveGame = Snapshot;
+				}
 
-		UGameplayStatics::OpenLevel(GetWorld(), TargetLevelName);
+				// スナップショットのステータスには時限バフの加算分が含まれるため、期限管理も新しいキャラクターへ引き継ぐ
+				MyChar->StashTimedBuffsForLevelTravel();
+			}
+
+			UGameplayStatics::OpenLevel(GetWorld(), TargetLevelName);
+		}));
 	}
 
 	// 予約情報をリセットしておく
@@ -1531,6 +1543,12 @@ void UMyProject1GameInstance::StartEvent(FName EventID, ACharacter* PlayerCharac
 
 		ExecuteEventActionList(Definition->SuccessActions, PlayerCharacter);
 
+		// 最後に呼ぶ会話を予約する（下のStartPendingEventDialogIfNeededで始まる）
+		if (!Definition->ClearDialogRowName.IsNone())
+		{
+			PendingEventDialogRowName = Definition->ClearDialogRowName;
+		}
+
 		// 暗転を挟まない即時イベントなので、そのまま時間を進める
 		const int32 AdvanceMinutes = FMath::RoundToInt(Definition->EventEndTimeAdvanceHours * 60.0f);
 		if (AdvanceMinutes > 0)
@@ -1664,6 +1682,12 @@ void UMyProject1GameInstance::HandleInstantEventNarrationTimerComplete()
 	if (Definition)
 	{
 		ExecuteEventActionList(Definition->SuccessActions, PlayerChar);
+
+		// 最後に呼ぶ会話を予約する（明転完了後のHandleWarpFadeInCompleteが始める）
+		if (!Definition->ClearDialogRowName.IsNone())
+		{
+			PendingEventDialogRowName = Definition->ClearDialogRowName;
+		}
 
 		// 終了セリフの有無にかかわらず、まだ画面が真っ暗なこのタイミングでゲーム内時間を進める
 		const int32 AdvanceMinutes = FMath::RoundToInt(Definition->EventEndTimeAdvanceHours * 60.0f);
@@ -1910,6 +1934,21 @@ void UMyProject1GameInstance::ResolveActiveEvent(bool bSuccess)
 		const TArray<FEventAction>& Actions = !bSuccess ? Definition->FailureActions
 			: (bRoute2 ? Definition->SuccessActions2 : Definition->SuccessActions);
 		ExecuteEventActionList(Actions, PlayerChar);
+
+		// ルート2（SuccessActions2）を通った成立時は、SuccessActions2実行後のExStats17を3倍にする（SetExtraStat内で0〜100に丸められる）
+		if (bSuccess && bRoute2)
+		{
+			if (AMyProject1Character* PlayerCharacter = Cast<AMyProject1Character>(PlayerChar))
+			{
+				PlayerCharacter->SetExtraStat(TEXT("ExStats17"), PlayerCharacter->GetExtraStat(TEXT("ExStats17")) * 3.0f);
+			}
+		}
+
+		// 成立時のみ、最後に呼ぶ会話を予約する（戻り先への移動・明転後にStartPendingEventDialogIfNeededが始める）
+		if (bSuccess && !Definition->ClearDialogRowName.IsNone())
+		{
+			PendingEventDialogRowName = Definition->ClearDialogRowName;
+		}
 	}
 
 	const FName ReturnID = Definition ? Definition->ReturnWarpID : NAME_None;
@@ -2378,6 +2417,32 @@ void UMyProject1GameInstance::StopAnimSequenceEventImmediately()
 	HandleAnimEventStepTransitionFadeComplete();
 }
 
+void UMyProject1GameInstance::SkipCurrentAnimEventStep()
+{
+	// 再生中のStepが無い／保持再生（会話中ループ）／既に次Stepへの暗転が始まっている（開始前の暗転を含む）場合は何もしない
+	if (CurrentAnimEventStepIndex == INDEX_NONE || bAnimEventHoldUntilStopped) return;
+	if (PendingAnimEventNextStepIndex != INDEX_NONE) return;
+
+	// Step開始直後（明転が続いている間）は受け付けない。連打で明転中に暗転を再要求し、暗転演出が崩れるのを防ぐ
+	if (FPlatformTime::Seconds() < AnimEventSkipBlockedUntilSeconds) return;
+
+	// 最終Stepで呼ばれた場合、次のStep番号は範囲外になる。TransitionToAnimEventStepは、通常の自然終了
+	// （最終Stepの再生が終わった時）と全く同じく範囲外の番号を受け取り、暗転→全Step完了の後片付け→
+	// OnAnimSequenceEventFinishedへ進む。そのため最終Stepでも特別な分岐は不要
+
+	// 時間切れ待ちのタイマーを消す。Duration側は暗転中に再発火すると二重に遷移してしまう
+	GetTimerManager().ClearTimer(AnimEventStepDurationTimerHandle);
+	GetTimerManager().ClearTimer(AnimEventStepFadeLeadTimerHandle);
+
+	// 再生途中で切り上げるステップは、暗転が完了するまで今のポーズを保ち、完了時に
+	// HandleAnimEventStepTransitionFadeCompleteが全参加者のモンタージュを打ち切る形にする。
+	// （ループ扱いにしないと、非ループステップのモンタージュが暗転中に自然終了してIdleが透けたり、
+	//  次のStepの再生対象が別のActorの場合に前のモンタージュが再生され続けて残ってしまう）
+	bAnimEventStepLooping = true;
+
+	TransitionToAnimEventStep(CurrentAnimEventStepIndex + 1);
+}
+
 bool UMyProject1GameInstance::IsPlayingAnimSequenceEventFor(const ACharacter* Character) const
 {
 	return Character && AnimEventPrimaryCharacter.Get() == Character;
@@ -2519,6 +2584,9 @@ void UMyProject1GameInstance::PlayAnimEventStep(int32 StepIndex)
 
 	CurrentAnimEventStepIndex = StepIndex;
 	const FAnimEventStep& Step = AnimEvent->Steps[StepIndex];
+
+	// このStepへ切り替わった直後は、BP側の明転（WarpFadeInDuration秒）がまだ続いている。その間のスキップは受け付けない
+	AnimEventSkipBlockedUntilSeconds = FPlatformTime::Seconds() + WarpFadeInDuration;
 
 	ACharacter* TargetCharacter = ResolveAnimEventTargetCharacter(Step.PlayTarget, AnimEventPrimaryCharacter, AnimEventSecondaryContextActor);
 

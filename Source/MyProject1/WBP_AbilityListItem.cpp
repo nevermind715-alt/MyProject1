@@ -19,7 +19,8 @@ void UWBP_AbilityListItem::Setup(FName InAbilityID, const FAbilityData& Data)
 
 	if (Txt_Name)
 	{
-		Txt_Name->SetText(FText::FromString(Data.AbilityName));
+		// パッシブは一覧でも見分けられるよう、名前の後ろに目印を付ける
+		Txt_Name->SetText(FText::FromString(Data.bIsPassive ? FString::Printf(TEXT("%s（パッシブ）"), *Data.AbilityName) : Data.AbilityName));
 	}
 
 	if (Img_Icon)

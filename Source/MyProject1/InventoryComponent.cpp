@@ -559,6 +559,21 @@ bool UInventoryComponent::UseItemInternal(FName ItemID, bool bConsumeFromInvento
 			bAnyEffectApplied = true;
 			break;
 
+		// 欲求不満度は0～100の整数でクランプされる値のため、時限バフ（加算→期限切れで減算）には向かない。
+		// EffectDurationに関係なく即時に増減させる（負の値で下げる用途を想定）
+		case ETargetStat::Frustration:
+			{
+				const int32 OldFrustration = OwnerChar->MyStats.Frustration;
+				const float AddAmount = ClampAmountToCap(static_cast<float>(OldFrustration), Effect.EffectAmount, Effect.CapValue);
+				OwnerChar->MyStats.Frustration = FMath::Clamp(OldFrustration + FMath::RoundToInt(AddAmount), 0, 100);
+				if (OwnerChar->MyStats.Frustration != OldFrustration)
+				{
+					OwnerChar->NotifyStatsChanged();
+				}
+				bAnyEffectApplied = true;
+			}
+			break;
+
 		case ETargetStat::CustomExtraStat:
 			if (!Effect.ExtraStatName.IsNone())
 			{
