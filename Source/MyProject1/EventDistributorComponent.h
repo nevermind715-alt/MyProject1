@@ -42,6 +42,14 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Event")
 	TSoftObjectPtr<class USkeletalMesh> ExtraParticipantMeshOverrideDefault;
 
+	/** trueの場合、TriggerEventPool呼び出し時に（呼び出し側のExtraParticipantMeshOverrideも
+	 *  ExtraParticipantMeshOverrideDefaultも未設定なら）このコンポーネントの持ち主（ACharacter）が今その時点で
+	 *  使っているメッシュ（GetMesh()のSkeletalMesh）を、AnimEventのExtra参加者のメッシュとして使う。
+	 *  NPCSpawnerを使わない会話NPC（QuestNPC等）向けの、ANPCSpawner::bOverrideExtraParticipantMeshWithOwnMesh相当。
+	 *  優先順位：呼び出し側の指定（会話のAnimSequenceNPCMeshOverride）＞ExtraParticipantMeshOverrideDefault＞この設定 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Event")
+	bool bOverrideExtraParticipantMeshWithOwnMesh = false;
+
 	/** trueの場合、TriggerEventPool呼び出し側がbHideContextActorDuringAnimEventを指定しなくても（戦闘敗北経由等）、
 	 *  AnimEvent再生中だけこのコンポーネントの持ち主（敵自身）を非表示にする。ExtraPairingsでスポーンする
 	 *  AAnimEventActorと本体が重なって見えるのを防ぐ。ANPCSpawner::bHideEnemyDuringAnimEventから設定される想定 */

@@ -692,7 +692,13 @@ enum class ETargetStat : uint8
 	DoubleAttackChance  UMETA(DisplayName = "ダブルアタック発動率％ (DoubleAttackChance)"),
 	TripleAttackChance  UMETA(DisplayName = "トリプルアタック発動率％ (TripleAttackChance)"),
 	GuardChance         UMETA(DisplayName = "ガード発動率％ (GuardChance)"),
-	CounterChance       UMETA(DisplayName = "カウンター発動率％ (CounterChance)")
+	CounterChance       UMETA(DisplayName = "カウンター発動率％ (CounterChance)"),
+	// 会話・イベント等のStats to Changeと、その条件判定専用（アイテム効果・装備ボーナス・クエスト報酬では何も起きない）。
+	// 既存データの数値を変えないよう、enumの末尾に追加している
+	Fatigue             UMETA(DisplayName = "疲労度 (Fatigue)"),
+	// 装備中／所持中（KeyItem）の間、妊娠抽選が行われなくなる。EffectAmountが0より大きければ有効（RefreshEquipmentStatsが集計）。
+	// 既に妊娠中の場合は何も起きない。アイテム消費・会話などのStats to Changeでは何も起きない
+	ConceptionPrevention UMETA(DisplayName = "妊娠無効 (ConceptionPrevention)")
 };
 
 // Stats to Changeで変化させる対象。NPCを選ぶと、会話相手であるそのNPC自身のMyStats（個体ごとのFavor/Hostility等）を書き換える
@@ -1242,7 +1248,13 @@ enum class EDialogActionType : uint8
 	// ActionPayloadにAQuestNPCBase::DailyDialogSequenceIDを入れる。そのIDの日替わり会話シーケンスを1歩進める（Step++のみ。
 	// 日付は記録しない）。他のNPCの会話・イベント・ItemPointなど、どこからでも進められる。
 	// 対象NPCのbDailyDialogSequenceAdvanceByActionOnlyをtrueにして使う想定（日付で進むNPCに使うと日付に関係なく1歩進む）
-	AdvanceDailySequence UMETA(DisplayName = "日替わり会話シーケンスを進める（ActionPayload=DailyDialogSequenceID）")
+	AdvanceDailySequence UMETA(DisplayName = "日替わり会話シーケンスを進める（ActionPayload=DailyDialogSequenceID）"),
+	// UnequipEquipmentのレベル判定つき版（裏解錠屋など）。ActionPayloadにEEquipmentSlotの行名（例："Neck"）を入れる。
+	// 話しかけているNPC（AQuestNPCBase::RestraintUnlockLevel）の技術レベルが、その装備のFEquipmentData::UnlockLevel以上の時だけ
+	// 外してインベントリへ戻す。足りなければ外さず「解除できそうにない」ログを出す。料金は取らない（PayGilを併用する）。
+	// 話しかけているNPCがいない場面（イベント等）や、AQuestNPCBaseでない相手では何もしない。
+	// 既存データの数値を変えないよう、enumの末尾に追加している
+	UnlockRestraint  UMETA(DisplayName = "ロック装備を解除する（NPCの技術レベル判定つき。ActionPayload=EEquipmentSlotの行名）")
 };
 
 // イベント成立時／失敗時／会話の追加アクションとして実行する1アクション分のデータ（FDialogChoiceのアクション部分の簡易版）。
@@ -1922,6 +1934,15 @@ struct FDialogItemRequirement
 	int32 RequiredAmount = 1;
 };
 
+// --- ConditionalDialogsでロック装備の状態を見る条件（FConditionalDialogEntry::LockedEquipmentCondition） ---
+UENUM(BlueprintType)
+enum class ELockedEquipmentCondition : uint8
+{
+	Ignore          UMETA(DisplayName = "見ない"),
+	HasUnlockable   UMETA(DisplayName = "このNPCが外せるロック装備を着けている（UnlockLevel<=NPCの技術レベル）"),
+	HasTooHigh      UMETA(DisplayName = "このNPCには外せないロック装備を着けている（UnlockLevel>NPCの技術レベル）")
+};
+
 // --- 条件（フラグ／代行者等級）に応じて出し分ける会話1件分（AQuestNPCBaseのConditionalDialogs配列の要素） ---
 // FirstMeetFlagが「1フラグ→1行・一度きり」なのに対し、これは「複数の状態を優先順位付きで、話しかけるたびに」出す用途。
 // 配列を先頭から評価し、設定された条件（フラグ所持・除外フラグ非所持・等級）を全て満たした最初の行を表示する。
@@ -1956,6 +1977,12 @@ struct FConditionalDialogEntry
 	// 空なら条件なし。プレイヤーにInventoryComponentが無い場合は所持数0として扱う
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "QuestNPC")
 	TArray<FDialogItemRequirement> RequiredItems;
+
+	// プレイヤーが装備しているロック装備（FEquipmentData::bCannotUnequipManually。呪い装備・拘束具・呪われピアス等）の
+	// 状態による条件。「外せる／外せない」は、装備のUnlockLevelとこのNPCのRestraintUnlockLevelの比較で決まる。
+	// 「外せない」エントリを「外せる」エントリより上に並べれば、外せない装備を着けている時に先に拒否の会話が出る
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "QuestNPC")
+	ELockedEquipmentCondition LockedEquipmentCondition = ELockedEquipmentCondition::Ignore;
 
 	// 表示する会話行（NPCのDialogTable内のRowName）
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "QuestNPC")

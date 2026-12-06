@@ -155,6 +155,27 @@ void UGameplayActionLibrary::ExecuteAction(IRpgCharacterInterface* RpgInterface,
 		}
 		break;
 
+	case EDialogActionType::UnlockRestraint:
+		// UnequipEquipmentのレベル判定つき版。ActionPayloadにEEquipmentSlotの行名を入れ、話しかけているNPC
+		// （AQuestNPCBase::RestraintUnlockLevel）の技術レベルで外せる時だけ外す。NPCがいない場面では何もしない
+		if (AMyProject1Character* OwnerChar = Cast<AMyProject1Character>(OwnerActor))
+		{
+			const AQuestNPCBase* UnlockNPC = Cast<AQuestNPCBase>(ContextActor);
+			if (!UnlockNPC)
+			{
+				UE_LOG(LogTemp, Warning, TEXT("[Action] UnlockRestraint: 話しかけているAQuestNPCBaseがいないため実行しない (context=%s)"), *GetNameSafe(ContextActor));
+				break;
+			}
+
+			const UEnum* SlotEnum = StaticEnum<EEquipmentSlot>();
+			const int64 SlotValue = SlotEnum->GetValueByName(FName(*ActionPayload));
+			if (SlotValue != INDEX_NONE)
+			{
+				OwnerChar->TryNpcUnlockRestraint(static_cast<EEquipmentSlot>(SlotValue), UnlockNPC->RestraintUnlockLevel);
+			}
+		}
+		break;
+
 	case EDialogActionType::AddItem:
 		// ItemID/ItemAmountで指定したアイテムをプレイヤーのインベントリに追加する（渡す）。
 		// カバンが満杯で入り切らない場合はAddItem側がfalseを返すが、ここでは通知は出さない
@@ -459,6 +480,20 @@ void UGameplayActionLibrary::ApplyStatChange(IRpgCharacterInterface* RpgInterfac
 		StatName = TEXT("SP");
 		break;
 
+	case ETargetStat::Fatigue:
+		// 疲労度はプレイヤーだけの仕組み。蓄積分との兼ね合いがあるためキャラクター側で処理し、
+		// 実際に変化した量（整数に丸め、0なら何も出さない）でログを出す
+		if (AMyProject1Character* FatigueOwnerChar = Cast<AMyProject1Character>(StatOwnerInterface))
+		{
+			ChangeVal = FMath::RoundToFloat(FatigueOwnerChar->ApplyFatigueStatChange(ChangeVal));
+		}
+		else
+		{
+			ChangeVal = 0.0f;
+		}
+		StatName = TEXT("疲労度");
+		break;
+
 	case ETargetStat::CustomExtraStat:
 		if (!ExtraStatName.IsNone())
 		{
@@ -544,6 +579,7 @@ bool UGameplayActionLibrary::TryGetTargetStatValue(IRpgCharacterInterface* RpgIn
 	case ETargetStat::Frustration:         OutValue = static_cast<float>(Stats.Frustration); return true;
 	case ETargetStat::Mental:              OutValue = Stats.Mental; return true;
 	case ETargetStat::SP:                  OutValue = Stats.SP; return true;
+	case ETargetStat::Fatigue:             OutValue = Stats.Energy; return true;
 	case ETargetStat::FatigueGainRate:     OutValue = Stats.FatigueGainRateBonus; return true;
 	case ETargetStat::FatigueRecoveryRate: OutValue = Stats.FatigueRecoveryRateBonus; return true;
 	case ETargetStat::OGaugeGainRate:      OutValue = Stats.OGaugeGainRateBonus; return true;

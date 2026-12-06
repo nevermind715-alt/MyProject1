@@ -594,6 +594,16 @@ bool UInventoryComponent::UseItemInternal(FName ItemID, bool bConsumeFromInvento
 			}
 			break;
 
+		// 妊娠無効は効果時間中だけ有効な状態（Character::IsConceptionPrevented()が期限待ちの一覧を見る）。
+		// 効果時間が0だと持続する期間がなく何も起きないため、その場合は使用扱い（消費）にしない
+		case ETargetStat::ConceptionPrevention:
+			if (Effect.EffectDuration > 0.0f)
+			{
+				TimedEffects.Add(Effect);
+				bAnyEffectApplied = true;
+			}
+			break;
+
 		case ETargetStat::STR:
 		case ETargetStat::DEX:
 		case ETargetStat::VIT:

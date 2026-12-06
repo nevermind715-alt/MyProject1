@@ -58,6 +58,12 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "QuestNPC|Conditional Dialog")
 	TArray<FConditionalDialogEntry> ConditionalDialogs;
 
+	// このNPCがロック装備（呪い・拘束具）を外せる技術レベル（裏解錠屋用）。ショップNPCのShopLevelにあたる値。
+	// ConditionalDialogsのLockedEquipmentCondition判定と、ActionType=UnlockRestraintの解除判定の両方で、
+	// 装備側のFEquipmentData::UnlockLevelと比較される（UnlockLevelがこのレベルを超える装備は外せない）
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "QuestNPC|Conditional Dialog", meta = (ClampMin = "1"))
+	int32 RestraintUnlockLevel = 1;
+
 	// --- 日替わり会話シーケンス（多日クエストの自動進行） ---
 	// チェックを入れると、このNPCは DailyDialogSequenceRows を「ゲーム内で日付が変わるごとに1行ずつ」順番に表示する。
 	// 進行状況（何行目まで進んだか／最後に進めた日）はプレイヤーのセーブデータに自動記録されるため、

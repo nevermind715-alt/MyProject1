@@ -804,6 +804,22 @@ void AQuestNPCBase::TalkToNPC(AMyProject1Character* PlayerChar)
 			}
 			if (!bItemsOk) continue;
 
+			// ロック装備（呪い・拘束具等）の状態による条件。装備のUnlockLevelとこのNPCのRestraintUnlockLevelを比べ、
+			// 外せる装備／外せない装備を着けているかを見る（複数着けていれば、1つでも該当すれば該当）
+			if (CondEntry.LockedEquipmentCondition != ELockedEquipmentCondition::Ignore)
+			{
+				bool bHasUnlockable = false;
+				bool bHasTooHigh = false;
+				for (const EEquipmentSlot LockedSlot : PlayerChar->GetLockedEquipmentSlots())
+				{
+					if (PlayerChar->GetLockedEquipmentUnlockLevel(LockedSlot) <= RestraintUnlockLevel) bHasUnlockable = true;
+					else bHasTooHigh = true;
+				}
+
+				const bool bConditionMet = (CondEntry.LockedEquipmentCondition == ELockedEquipmentCondition::HasUnlockable) ? bHasUnlockable : bHasTooHigh;
+				if (!bConditionMet) continue;
+			}
+
 			StartDialogFacingPlayer(PlayerChar, RpgInterface, CondEntry.DialogRowName, TEXT("条件付き会話行"));
 			return;
 		}

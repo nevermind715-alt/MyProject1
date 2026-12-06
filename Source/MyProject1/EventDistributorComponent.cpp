@@ -89,7 +89,20 @@ bool UEventDistributorComponent::TriggerEventPool(AMyProject1Character* PlayerCh
 
 	// 呼び出し側がExtraParticipantMeshOverrideを指定しなかった場合、このコンポーネントのデフォルト値
 	// （ANPCSpawner::bOverrideExtraParticipantMeshWithOwnMeshで設定される敵自身のジョブメッシュ等）を使う
-	const TSoftObjectPtr<USkeletalMesh>& MeshOverrideToUse = ExtraParticipantMeshOverride.IsNull() ? ExtraParticipantMeshOverrideDefault : ExtraParticipantMeshOverride;
+	TSoftObjectPtr<USkeletalMesh> MeshOverrideToUse = ExtraParticipantMeshOverride.IsNull() ? ExtraParticipantMeshOverrideDefault : ExtraParticipantMeshOverride;
+
+	// どちらも未設定で、bOverrideExtraParticipantMeshWithOwnMeshが有効なら、持ち主が今使っているメッシュを使う
+	// （QuestNPC等、NPCSpawnerを経由しない会話NPC向け。持ち主がACharacterでない場合や、メッシュ未設定の場合は何もしない）
+	if (MeshOverrideToUse.IsNull() && bOverrideExtraParticipantMeshWithOwnMesh)
+	{
+		if (const ACharacter* OwnerChar = Cast<ACharacter>(GetOwner()))
+		{
+			if (const USkeletalMeshComponent* OwnerMeshComp = OwnerChar->GetMesh())
+			{
+				MeshOverrideToUse = OwnerMeshComp->GetSkeletalMeshAsset();
+			}
+		}
+	}
 
 	if (UMyProject1GameInstance* GameInst = Cast<UMyProject1GameInstance>(PlayerCharacter->GetGameInstance()))
 	{

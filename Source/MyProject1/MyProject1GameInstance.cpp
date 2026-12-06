@@ -253,6 +253,9 @@ void UMyProject1GameInstance::RollConception()
 	AMyProject1Character* Character = FindPlayerCharacter();
 	if (!Character || Character->GetExtraStat(TEXT("ExStats17")) < ConceptionRequiredExStat17) return;
 
+	// 妊娠無効の装備等を身に着けている間は抽選自体を行わない
+	if (Character->IsConceptionPrevented()) return;
+
 	if (FMath::FRand() >= ConceptionChance) return;
 
 	BeginPregnancy();

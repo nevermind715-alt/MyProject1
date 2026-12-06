@@ -7,6 +7,7 @@
 #include "Logging/LogMacros.h"
 #include "Kismet/KismetMathLibrary.h" // これを追加
 #include "MyProject1Types.h" // これを追加！
+#include "Components/SlateWrapperTypes.h"
 #include "InventoryComponent.h"
 #include "InputActionValue.h"
 #include "RpgCharacterInterface.h"
@@ -375,6 +376,12 @@ public:
 	 *  Amountが0以下ならShowerEnergyを全て取る。ShowerEnergyが0（汚れていない）なら何も起きない */
 	UFUNCTION(BlueprintCallable, Category = "Combat|Fatigue")
 	void ApplyShowerFatigueRecovery(float Amount = 0.0f);
+
+	/** 会話・イベント等のStats to Change（ETargetStat::Fatigue）による疲労度の直接増減。プレイヤー以外には何もしない。
+	 *  マイナス：睡眠と同じく、Energyと蓄積疲労度(BaseEnergy)を下げる（ShowerEnergy分より下には下げない）。
+	 *  プラス：UpdateEnergyと同じく、一時的な疲労(Energy)だけを増やす。
+	 *  戻り値は実際に変化したEnergyの量（下がった場合はマイナス） */
+	float ApplyFatigueStatChange(float Amount);
 
 	// --- ExStats17設定（ゲーム内時間の経過で自然に減少するステータス。旧SP自然減少ロジックの移設先） ---
 
@@ -757,6 +764,15 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Equipment")
 	bool ForceRemoveLockedEquipment(EEquipmentSlot TargetSlot, bool bReturnToInventory);
 
+	// 指定スロットのロック装備を外すのに必要な職人レベル（FEquipmentData::UnlockLevel）。
+	// ロック装備でない／何も装備していない場合は0を返す（C++専用。会話NPCの解除判定用）
+	int32 GetLockedEquipmentUnlockLevel(EEquipmentSlot TargetSlot);
+
+	// 会話NPC（裏解錠屋）による解除。NPCの技術レベルがUnlockLevel以上なら、料金は取らずに外してインベントリへ戻す。
+	// 足りなければ外さず「解除できそうにない」ログを出す。ロック装備でないスロットには何もしない（C++専用。
+	// EDialogActionType::UnlockRestraint用）。戻り値: 外したらtrue
+	bool TryNpcUnlockRestraint(EEquipmentSlot TargetSlot, int32 NpcUnlockLevel);
+
 	// 現在装備しているロック装備（bCannotUnequipManually）のスロット一覧。
 	// 解錠屋ショップUI・破壊ポイントの対象選択・鍵の対象判定などから使う。
 	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "Equipment")
@@ -996,6 +1012,33 @@ public:
 
 	UPROPERTY(BlueprintAssignable, Category = "Skin Overlay|UI")
 	FOnSkinOverlayUIChangedSignature OnSkinOverlayUIChangedDelegate;
+
+private:
+	/** ショップ購入（TryAdd/RemoveSkinOverlayのbIsShopPurchase=true）の「適用＋ログ」を、ActiveShopNPCの暗転セリフ（TreatmentFadeText）の明転後まで遅らせる。
+	 *  暗転を開始できたらtrue（ApplyTreatmentは明転後に実行される）。TreatmentFadeTextが空、または暗転を要求できない場合はfalse（呼び出し側がその場で実行する） */
+	bool TryBeginShopTreatmentFade(TFunction<void()> ApplyTreatment);
+
+	/** TryShopUnlockRestraint / TryDoctorRemovePiercing / TryDoctorAddPiercing の本体。bDeferToFadeがtrue（ショップ購入）の時だけ、
+	 *  支払い後の「適用＋ログ」をTryBeginShopTreatmentFade経由で明転後に遅らせる。公開側のUFUNCTIONはfalseで呼ぶ（従来動作のまま） */
+	bool TryShopUnlockRestraintInternal(EEquipmentSlot TargetSlot, int32 ShopLevel, bool bDeferToFade);
+	bool TryDoctorRemovePiercingInternal(FName EquipRowName, int32 ShopLevel, bool bDeferToFade);
+	bool TryDoctorAddPiercingInternal(FName EquipRowName, int32 PriceMarkup, bool bDeferToFade);
+
+	/** 暗転セリフの会話終了（UDialogComponent::OnDialogClosed。明転が終わり、入力モードが戻された後）に呼ばれ、隠していたショップ画面を戻して保留中の施術を適用する */
+	UFUNCTION()
+	void OnShopTreatmentFadeDialogClosed();
+
+	/** 暗転セリフの明転後に実行する、施術の適用＋ログ（TryBeginShopTreatmentFadeで保存） */
+	TFunction<void()> PendingShopTreatment;
+
+	/** 暗転セリフ中だけ隠しているショップ画面（刺青/治療）と、隠す前の表示状態 */
+	TWeakObjectPtr<class UUserWidget> ShopTreatmentHiddenMenu;
+	ESlateVisibility ShopTreatmentHiddenMenuVisibility = ESlateVisibility::Visible;
+
+	/** 暗転セリフ〜明転後の適用が終わるまでtrue。この間のショップ購入は二重課金を防ぐため受け付けない */
+	bool bShopTreatmentFadePending = false;
+
+public:
 
 	/** ショップから通常のアイテム（消費アイテム・装備・素材など）を購入する共通窓口 */
 	UFUNCTION(BlueprintCallable, Category = "Inventory|Shop")
@@ -1408,6 +1451,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Time Cycle")
 	void UpdateCycleState();
 
+	/** 妊娠抽選が無効化されているか。装備等のEffects（ETargetStat::ConceptionPrevention、RefreshEquipmentStatsが毎回計算し直す）か、
+	    効果時間中の消費アイテム（PendingBuffExpiriesに残っている間）のどちらかが提供していればtrue。保存対象外 */
+	bool IsConceptionPrevented() const;
+
 protected:
 		// UpdateCycleStateが最後に適用したフェーズ（段階×ルール行）の識別値。同じ状態(A〜D)が続くフェーズ切り替えも検出するため
 		int32 LastCyclePhaseKey = INDEX_NONE;
@@ -1496,6 +1543,9 @@ protected:
 	/** 習得パッシブのうち、ガード／カウンターが対抗できる攻撃の範囲（RefreshEquipmentStatsが毎回計算し直す） */
 	EAbilityDefenseScope PassiveGuardScope = EAbilityDefenseScope::NormalAttackOnly;
 	EAbilityDefenseScope PassiveCounterScope = EAbilityDefenseScope::NormalAttackOnly;
+
+	/** 妊娠無効の効果（ETargetStat::ConceptionPrevention）が装備等から乗っているか（RefreshEquipmentStatsが毎回計算し直す） */
+	bool bConceptionPrevented = false;
 
 	// --- 手動アビリティによるガード／カウンターの構え（保存対象外） ---
 	struct FDefenseStanceState

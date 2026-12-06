@@ -3280,6 +3280,20 @@ void AMyProject1Character::ApplyItemBuffWithKind(FString ItemName, UTexture2D* I
 	}
 }
 
+bool AMyProject1Character::IsConceptionPrevented() const
+{
+	if (bConceptionPrevented) return true;
+
+	// 消費アイテムの時限効果。期限が来るとHandleInGameTimeChangedForBuffsが一覧から外すので、残っている間だけ有効になる
+	return PendingBuffExpiries.ContainsByPredicate([](const FPendingBuffExpiry& Entry)
+	{
+		return Entry.Effects.ContainsByPredicate([](const FItemEffect& Effect)
+		{
+			return Effect.TargetStat == ETargetStat::ConceptionPrevention && Effect.EffectAmount > 0.0f;
+		});
+	});
+}
+
 void AMyProject1Character::StashTimedBuffsForLevelTravel()
 {
 	UMyProject1GameInstance* GameInst = Cast<UMyProject1GameInstance>(GetGameInstance());
@@ -3706,6 +3720,36 @@ void AMyProject1Character::ApplyShowerFatigueRecovery(float Amount)
 	RecalculateFatigueAdjustedCombatStats();
 	NotifyStatsChanged();
 	bPendingShowerLog = true;
+}
+
+// --- 会話・イベント等による疲労度の直接増減 ---
+float AMyProject1Character::ApplyFatigueStatChange(float Amount)
+{
+	if (Amount == 0.0f || IsDead() || !IsPlayerControlled()) return 0.0f;
+
+	const float OldEnergy = MyStats.Energy;
+
+	if (Amount > 0.0f)
+	{
+		UpdateEnergy(Amount);
+	}
+	else
+	{
+		const float DecreaseAmount = -Amount;
+
+		// ApplyFatigueForSkippedMinutesの睡眠と同じく、蓄積疲労度はShowerEnergy（シャワーでしか取れない分）までしか下げない
+		const float BaseDecreaseAmount = FMath::Min(DecreaseAmount, FMath::Max(MyStats.BaseEnergy - MyStats.ShowerEnergy, 0.0f));
+		MyStats.BaseEnergy = FMath::Clamp(MyStats.BaseEnergy - BaseDecreaseAmount, 0.0f, MyStats.MaxEnergy);
+		MyStats.Energy = FMath::Clamp(FMath::Max(MyStats.Energy - DecreaseAmount, MyStats.BaseEnergy), 0.0f, MyStats.MaxEnergy);
+
+		if (MyStats.Energy != OldEnergy)
+		{
+			RecalculateFatigueAdjustedCombatStats();
+			NotifyStatsChanged();
+		}
+	}
+
+	return MyStats.Energy - OldEnergy;
 }
 
 // --- ゲーム内時間の経過（分）に応じてExtraStats["ExStats17"]を自然減少させる（1時間あたりExStats17DecreasePerHour） ---
@@ -4816,6 +4860,36 @@ bool AMyProject1Character::ForceRemoveLockedEquipment(EEquipmentSlot TargetSlot,
 	return true;
 }
 
+int32 AMyProject1Character::GetLockedEquipmentUnlockLevel(EEquipmentSlot TargetSlot)
+{
+	if (!IsSlotLocked(TargetSlot)) return 0;
+
+	const FEquipmentData* EquipData = EquipmentDataTable->FindRow<FEquipmentData>(GetEquippedItemID(TargetSlot), TEXT("GetLockedEquipmentUnlockLevel"));
+	return EquipData ? EquipData->UnlockLevel : 0;
+}
+
+bool AMyProject1Character::TryNpcUnlockRestraint(EEquipmentSlot TargetSlot, int32 NpcUnlockLevel)
+{
+	if (!IsSlotLocked(TargetSlot)) return false;
+
+	const FName EquippedItemID = GetEquippedItemID(TargetSlot);
+	const FEquipmentData* EquipData = EquipmentDataTable->FindRow<FEquipmentData>(EquippedItemID, TEXT("TryNpcUnlockRestraint"));
+	if (!EquipData) return false;
+
+	// 表示名はショップ解除（TryShopUnlockRestraintInternal）と同じくDevMemo（無ければ行名）
+	const FString DisplayName = EquipData->DevMemo.IsEmpty() ? EquippedItemID.ToString() : EquipData->DevMemo;
+
+	if (NpcUnlockLevel < EquipData->UnlockLevel)
+	{
+		OnReceiveLogMessage(FString::Printf(TEXT("%s は解除できそうにない。"), *DisplayName), ELogMessageType::System);
+		return false;
+	}
+
+	ForceRemoveLockedEquipment(TargetSlot, /*bReturnToInventory=*/true);
+	OnReceiveLogMessage(FString::Printf(TEXT("%s を外してもらった。"), *DisplayName), ELogMessageType::System);
+	return true;
+}
+
 TArray<EEquipmentSlot> AMyProject1Character::GetLockedEquipmentSlots()
 {
 	TArray<EEquipmentSlot> Result;
@@ -4835,6 +4909,11 @@ TArray<EEquipmentSlot> AMyProject1Character::GetLockedEquipmentSlots()
 }
 
 bool AMyProject1Character::TryShopUnlockRestraint(EEquipmentSlot TargetSlot, int32 ShopLevel)
+{
+	return TryShopUnlockRestraintInternal(TargetSlot, ShopLevel, false);
+}
+
+bool AMyProject1Character::TryShopUnlockRestraintInternal(EEquipmentSlot TargetSlot, int32 ShopLevel, bool bDeferToFade)
 {
 	if (!IsSlotLocked(TargetSlot) || !EquipmentDataTable) return false;
 
@@ -4858,9 +4937,25 @@ bool AMyProject1Character::TryShopUnlockRestraint(EEquipmentSlot TargetSlot, int
 		return false;
 	}
 
-	// 解除（インベントリに戻す）
-	ForceRemoveLockedEquipment(TargetSlot, /*bReturnToInventory=*/true);
-	OnReceiveLogMessage(FString::Printf(TEXT("%s を外してもらった。"), *DisplayName), ELogMessageType::System);
+	// 支払いは済んでいる。解除とログは、ショップの暗転セリフ（TreatmentFadeText）があれば明転後に行う
+	auto ApplyAndLog = [this, TargetSlot, DisplayName, bDeferToFade]()
+	{
+		// 解除（インベントリに戻す）
+		ForceRemoveLockedEquipment(TargetSlot, /*bReturnToInventory=*/true);
+		OnReceiveLogMessage(FString::Printf(TEXT("%s を外してもらった。"), *DisplayName), ELogMessageType::System);
+
+		// 暗転経由の場合、呼び出し元のUI更新通知は解除前に済んでしまうため、解除後にもう一度通知する
+		if (bDeferToFade && OnSkinOverlayUIChangedDelegate.IsBound())
+		{
+			OnSkinOverlayUIChangedDelegate.Broadcast();
+		}
+	};
+
+	if (bDeferToFade && TryBeginShopTreatmentFade(ApplyAndLog))
+	{
+		return true;
+	}
+	ApplyAndLog();
 	return true;
 }
 
@@ -4909,6 +5004,11 @@ TArray<FName> AMyProject1Character::GetAllPiercingEquipmentRowNames()
 
 bool AMyProject1Character::TryDoctorRemovePiercing(FName EquipRowName, int32 ShopLevel)
 {
+	return TryDoctorRemovePiercingInternal(EquipRowName, ShopLevel, false);
+}
+
+bool AMyProject1Character::TryDoctorRemovePiercingInternal(FName EquipRowName, int32 ShopLevel, bool bDeferToFade)
+{
 	if (EquipRowName.IsNone() || !EquipmentDataTable) return false;
 
 	// 装備中の呪われピアス（Extra1〜10 かつ bCannotUnequipManually）から、行名が一致するスロットを探す
@@ -4940,29 +5040,46 @@ bool AMyProject1Character::TryDoctorRemovePiercing(FName EquipRowName, int32 Sho
 		return false;
 	}
 
-	// 装備を外す。インベントリには手を付けない（購入品はインベントリに残ったまま）
-	ForceRemoveLockedEquipment(TargetSlot, /*bReturnToInventory=*/false);
+	// 支払いは済んでいる。装備の取り外しとログは、ショップの暗転セリフ（TreatmentFadeText）があれば明転後に行う
+	const bool bDestroyOnRemoval = EquipData->bDestroyOnShopRemoval;
+	auto ApplyAndLog = [this, TargetSlot, EquipRowName, DisplayName, bDestroyOnRemoval]()
+	{
+		// 装備を外す。外した品はインベントリに残す（装備中もカバンに残る仕様。無い場合だけ補充される）。
+		// 壊れる設定の行は、このあと下で1個消す。bReturnToInventory=falseだと設定に関係なく常に消えてしまうためtrueにする
+		ForceRemoveLockedEquipment(TargetSlot, /*bReturnToInventory=*/true);
 
-	// 除去時に壊れる設定の行は、インベントリからも1個消す
-	if (EquipData->bDestroyOnShopRemoval)
-	{
-		InventoryComp->RemoveItem(EquipRowName, 1);
-		OnReceiveLogMessage(FString::Printf(TEXT("%s は外す際に壊れてしまった。"), *DisplayName), ELogMessageType::System);
-	}
-	else
-	{
-		OnReceiveLogMessage(FString::Printf(TEXT("%s を外してもらった。"), *DisplayName), ELogMessageType::System);
-	}
+		// 除去時に壊れる設定の行は、インベントリからも1個消す
+		if (bDestroyOnRemoval)
+		{
+			InventoryComp->RemoveItem(EquipRowName, 1);
+			OnReceiveLogMessage(FString::Printf(TEXT("%s は外す際に壊れてしまった。"), *DisplayName), ELogMessageType::System);
+		}
+		else
+		{
+			OnReceiveLogMessage(FString::Printf(TEXT("%s を外してもらった。"), *DisplayName), ELogMessageType::System);
+		}
 
-	// 既存の施術ショップUIはこのデリゲートでリストを更新する
-	if (OnSkinOverlayUIChangedDelegate.IsBound())
+		// 既存の施術ショップUIはこのデリゲートでリストを更新する
+		if (OnSkinOverlayUIChangedDelegate.IsBound())
+		{
+			OnSkinOverlayUIChangedDelegate.Broadcast();
+		}
+	};
+
+	if (bDeferToFade && TryBeginShopTreatmentFade(ApplyAndLog))
 	{
-		OnSkinOverlayUIChangedDelegate.Broadcast();
+		return true;
 	}
+	ApplyAndLog();
 	return true;
 }
 
 bool AMyProject1Character::TryDoctorAddPiercing(FName EquipRowName, int32 PriceMarkup)
+{
+	return TryDoctorAddPiercingInternal(EquipRowName, PriceMarkup, false);
+}
+
+bool AMyProject1Character::TryDoctorAddPiercingInternal(FName EquipRowName, int32 PriceMarkup, bool bDeferToFade)
 {
 	if (EquipRowName.IsNone() || !EquipmentDataTable) return false;
 
@@ -5003,13 +5120,25 @@ bool AMyProject1Character::TryDoctorAddPiercing(FName EquipRowName, int32 PriceM
 		OnReceiveLogMessage(TEXT("ピアスを受け取れなかったため、施術は中止された。"), ELogMessageType::System);
 		return false;
 	}
-	EquipItem(EquipRowName, *EquipData);
-	OnReceiveLogMessage(FString::Printf(TEXT("%s を装着した。%dギルを支払った。"), *DisplayName, FinalPrice), ELogMessageType::System);
 
-	if (OnSkinOverlayUIChangedDelegate.IsBound())
+	// 支払いとインベントリへの入手は済んでいる。装着とログは、ショップの暗転セリフ（TreatmentFadeText）があれば明転後に行う
+	// （行データはデータテーブル内のポインタなので、遅らせる場合に備えて値コピーを持たせる）
+	auto ApplyAndLog = [this, EquipRowName, EquipCopy = *EquipData, DisplayName, FinalPrice]()
 	{
-		OnSkinOverlayUIChangedDelegate.Broadcast();
+		EquipItem(EquipRowName, EquipCopy);
+		OnReceiveLogMessage(FString::Printf(TEXT("%s を装着した。%dギルを支払った。"), *DisplayName, FinalPrice), ELogMessageType::System);
+
+		if (OnSkinOverlayUIChangedDelegate.IsBound())
+		{
+			OnSkinOverlayUIChangedDelegate.Broadcast();
+		}
+	};
+
+	if (bDeferToFade && TryBeginShopTreatmentFade(ApplyAndLog))
+	{
+		return true;
 	}
+	ApplyAndLog();
 	return true;
 }
 
@@ -5646,6 +5775,9 @@ void AMyProject1Character::RefreshEquipmentStats()
 		return Found ? *Found : 0.0f;
 	};
 
+	// 妊娠無効（装備／所持KeyItem／タトゥー等のいずれかが提供していれば有効）
+	bConceptionPrevented = GetBonus(ETargetStat::ConceptionPrevention) > 0.0f;
+
 	// 2-c. ExtraStats（ex_stats）はアイテム消費などでも永続的に増減する値のため、
 	//      ここでは「前回の装備が加算していた分」との差分だけを反映して二重加算を防ぐ
 	for (const auto& NewPair : NewExtraStatBonuses)
@@ -6243,11 +6375,14 @@ void AMyProject1Character::TryAddSkinOverlay(FName RowName, bool bIsShopPurchase
 {
 	if (!SkinOverlayComp || RowName.IsNone()) return;
 
+	// 暗転セリフ中（購入は受け付け済みで、明転後の適用待ち）の二重購入・二重課金を防ぐ
+	if (bIsShopPurchase && bShopTreatmentFadePending) return;
+
 	// ピアスはDT_Equipments（装備）へ統合済み。旧オーバーレイ方式ではなく装備の着脱で処理する。
 	if (ShopCategory == EShopModeCategory::Piercing)
 	{
 		const int32 Markup = ActiveShopNPC ? ActiveShopNPC->PiercingAddMarkup : 10000;
-		TryDoctorAddPiercing(RowName, Markup);
+		TryDoctorAddPiercingInternal(RowName, Markup, bIsShopPurchase);
 		return;
 	}
 
@@ -6298,43 +6433,56 @@ void AMyProject1Character::TryAddSkinOverlay(FName RowName, bool bIsShopPurchase
 		}
 	}
 
-	SkinOverlayComp->AddOverlay(RowName, -1.0f, ShopCategory);
-
-	if (OnSkinOverlayUIChangedDelegate.IsBound())
-	{
-		OnSkinOverlayUIChangedDelegate.Broadcast();
-	}
-
 	// DisplayName無しで呼ばれた場合は、カテゴリ別テーブルのDisplayNameをログに使う
 	if (DisplayName.IsEmpty())
 	{
 		DisplayName = LookupSkinOverlayDisplayName(SkinOverlayComp, RowName, ShopCategory);
 	}
+	const FString TargetName = DisplayName.IsEmpty() ? RowName.ToString() : DisplayName;
 
-	FString TargetName = DisplayName.IsEmpty() ? RowName.ToString() : DisplayName;
-	if (bIsShopPurchase)
+	// 支払いは済んでいる。オーバーレイの適用とログは、ショップの暗転セリフ（TreatmentFadeText）があれば明転後に行う
+	auto ApplyAndLog = [this, RowName, bIsShopPurchase, ShopCategory, FinalPrice, TargetName]()
 	{
-		if (ShopCategory == EShopModeCategory::Disease) OnReceiveLogMessage(FString::Printf(TEXT("【%s】を治療した。%d円を支払った。"), *TargetName, FinalPrice), ELogMessageType::System);
-		else if (ShopCategory == EShopModeCategory::Scar) OnReceiveLogMessage(FString::Printf(TEXT("【%s】を綺麗に整形した。%d円を支払った。"), *TargetName, FinalPrice), ELogMessageType::System);
-		else OnReceiveLogMessage(FString::Printf(TEXT("体に新たな刺青【%s】を刻んだ。%d円を支払った。"), *TargetName, FinalPrice), ELogMessageType::System);
-	}
-	else
+		SkinOverlayComp->AddOverlay(RowName, -1.0f, ShopCategory);
+
+		if (OnSkinOverlayUIChangedDelegate.IsBound())
+		{
+			OnSkinOverlayUIChangedDelegate.Broadcast();
+		}
+
+		if (bIsShopPurchase)
+		{
+			if (ShopCategory == EShopModeCategory::Disease) OnReceiveLogMessage(FString::Printf(TEXT("【%s】を治療した。%d円を支払った。"), *TargetName, FinalPrice), ELogMessageType::System);
+			else if (ShopCategory == EShopModeCategory::Scar) OnReceiveLogMessage(FString::Printf(TEXT("【%s】を綺麗に整形した。%d円を支払った。"), *TargetName, FinalPrice), ELogMessageType::System);
+			else OnReceiveLogMessage(FString::Printf(TEXT("体に新たな刺青【%s】を刻んだ。%d円を支払った。"), *TargetName, FinalPrice), ELogMessageType::System);
+		}
+		else
+		{
+			if (ShopCategory == EShopModeCategory::Disease) OnReceiveLogMessage(FString::Printf(TEXT("【%s】が治癒した。"), *TargetName), ELogMessageType::System);
+			else if (ShopCategory == EShopModeCategory::Scar) OnReceiveLogMessage(FString::Printf(TEXT("【%s】の痕が身体に残った。"), *TargetName), ELogMessageType::System);
+			else OnReceiveLogMessage(FString::Printf(TEXT("体に新たな刺青【%s】が刻まれた。"), *TargetName), ELogMessageType::System);
+		}
+	};
+
+	if (bIsShopPurchase && TryBeginShopTreatmentFade(ApplyAndLog))
 	{
-		if (ShopCategory == EShopModeCategory::Disease) OnReceiveLogMessage(FString::Printf(TEXT("【%s】が治癒した。"), *TargetName), ELogMessageType::System);
-		else if (ShopCategory == EShopModeCategory::Scar) OnReceiveLogMessage(FString::Printf(TEXT("【%s】の痕が身体に残った。"), *TargetName), ELogMessageType::System);
-		else OnReceiveLogMessage(FString::Printf(TEXT("体に新たな刺青【%s】が刻まれた。"), *TargetName), ELogMessageType::System);
+		return;
 	}
+	ApplyAndLog();
 }
 
 void AMyProject1Character::TryRemoveSkinOverlay(FName RowName, bool bIsShopPurchase, int32 OverridePrice, FString DisplayName, EShopModeCategory ShopCategory)
 {
 	if (!SkinOverlayComp) return;
 
+	// 暗転セリフ中（購入は受け付け済みで、明転後の適用待ち）の二重購入・二重課金を防ぐ
+	if (bIsShopPurchase && bShopTreatmentFadePending) return;
+
 	// ピアスはDT_Equipments（装備）へ統合済み。呪われピアスの除去は装備側で処理する。
 	if (ShopCategory == EShopModeCategory::Piercing)
 	{
 		const int32 ShopLevel = ActiveShopNPC ? ActiveShopNPC->GetShopLevelForCategory(EShopModeCategory::Piercing) : 99;
-		TryDoctorRemovePiercing(RowName, ShopLevel);
+		TryDoctorRemovePiercingInternal(RowName, ShopLevel, bIsShopPurchase);
 		return;
 	}
 
@@ -6348,7 +6496,7 @@ void AMyProject1Character::TryRemoveSkinOverlay(FName RowName, bool bIsShopPurch
 			if (Pair.Value == RowName && !IsPiercingSlot(Pair.Key))
 			{
 				const EEquipmentSlot SlotToUnlock = Pair.Key;
-				if (TryShopUnlockRestraint(SlotToUnlock, ShopLevel) && OnSkinOverlayUIChangedDelegate.IsBound())
+				if (TryShopUnlockRestraintInternal(SlotToUnlock, ShopLevel, bIsShopPurchase) && OnSkinOverlayUIChangedDelegate.IsBound())
 				{
 					// 施術ショップWBPが購読しているUI更新デリゲート。解除成功時にリストを再描画させる。
 					OnSkinOverlayUIChangedDelegate.Broadcast();
@@ -6411,23 +6559,107 @@ void AMyProject1Character::TryRemoveSkinOverlay(FName RowName, bool bIsShopPurch
 		DisplayName = LookupSkinOverlayDisplayName(SkinOverlayComp, RowName, ShopCategory);
 	}
 
-	SkinOverlayComp->RemoveOverlay(RowName, ShopCategory);
+	const FString TargetName = DisplayName.IsEmpty() ? RowName.ToString() : DisplayName;
 
-	if (OnSkinOverlayUIChangedDelegate.IsBound())
+	// 支払いは済んでいる。オーバーレイの除去とログは、ショップの暗転セリフ（TreatmentFadeText）があれば明転後に行う
+	auto ApplyAndLog = [this, RowName, bIsShopPurchase, ShopCategory, FinalPrice, TargetName]()
 	{
-		OnSkinOverlayUIChangedDelegate.Broadcast();
+		SkinOverlayComp->RemoveOverlay(RowName, ShopCategory);
+
+		if (OnSkinOverlayUIChangedDelegate.IsBound())
+		{
+			OnSkinOverlayUIChangedDelegate.Broadcast();
+		}
+
+		if (bIsShopPurchase)
+		{
+			if (ShopCategory == EShopModeCategory::Disease) OnReceiveLogMessage(FString::Printf(TEXT("【%s】の治療が完了した。%d円を支払った。"), *TargetName, FinalPrice), ELogMessageType::System);
+			else OnReceiveLogMessage(FString::Printf(TEXT("体から【%s】を消去した。%d円を支払った。"), *TargetName, FinalPrice), ELogMessageType::System);
+		}
+		else
+		{
+			if (ShopCategory == EShopModeCategory::Disease) OnReceiveLogMessage(FString::Printf(TEXT("【%s】が完治した。"), *TargetName), ELogMessageType::System);
+			else OnReceiveLogMessage(FString::Printf(TEXT("身体から【%s】がきれいに消えた。"), *TargetName), ELogMessageType::System);
+		}
+	};
+
+	if (bIsShopPurchase && TryBeginShopTreatmentFade(ApplyAndLog))
+	{
+		return;
+	}
+	ApplyAndLog();
+}
+
+bool AMyProject1Character::TryBeginShopTreatmentFade(TFunction<void()> ApplyTreatment)
+{
+	// 暗転セリフが未設定の店は従来通り（呼び出し側がその場で適用する）
+	if (!ActiveShopNPC || ActiveShopNPC->TreatmentFadeText.IsEmpty()) return false;
+
+	// 暗転セリフ（WBP_FadeNarration、ZOrder 10）より前面（ZOrder 20）にショップ画面があるとセリフが隠れるため、
+	// 開いている刺青/治療/解錠屋のショップ画面を一時的に隠す。明転後（OnShopTreatmentFadeDialogClosed）に元の表示へ戻す
+	UUserWidget* OpenMenu = nullptr;
+	if (APlayerController* PC = Cast<APlayerController>(GetController()))
+	{
+		if (const AMyProject1HUD* HUD = Cast<AMyProject1HUD>(PC->GetHUD()))
+		{
+			if (HUD->TattooMenuWidget && HUD->TattooMenuWidget->IsInViewport()) OpenMenu = HUD->TattooMenuWidget;
+			else if (HUD->TreatmentMenuWidget && HUD->TreatmentMenuWidget->IsInViewport()) OpenMenu = HUD->TreatmentMenuWidget;
+			else if (HUD->RestraintShopMenuWidget && HUD->RestraintShopMenuWidget->IsInViewport()) OpenMenu = HUD->RestraintShopMenuWidget;
+		}
 	}
 
-	FString TargetName = DisplayName.IsEmpty() ? RowName.ToString() : DisplayName;
-	if (bIsShopPurchase)
+	// StartStandaloneFadeNarrationは同期的にOnDialogClosedを鳴らすことはない（明転完了後のタイマーから呼ばれる）ので、先に購読と保留状態を用意してよい
+	DialogComp->OnDialogClosed.AddUniqueDynamic(this, &AMyProject1Character::OnShopTreatmentFadeDialogClosed);
+	if (!DialogComp->StartStandaloneFadeNarration(ActiveShopNPC->TreatmentFadeText))
 	{
-		if (ShopCategory == EShopModeCategory::Disease) OnReceiveLogMessage(FString::Printf(TEXT("【%s】の治療が完了した。%d円を支払った。"), *TargetName, FinalPrice), ELogMessageType::System);
-		else OnReceiveLogMessage(FString::Printf(TEXT("体から【%s】を消去した。%d円を支払った。"), *TargetName, FinalPrice), ELogMessageType::System);
+		DialogComp->OnDialogClosed.RemoveDynamic(this, &AMyProject1Character::OnShopTreatmentFadeDialogClosed);
+		UE_LOG(LogTemp, Warning, TEXT("[ShopNPC] %s: 暗転セリフを開始できなかったため、通常の即時適用にします。"), *ActiveShopNPC->GetName());
+		return false;
 	}
-	else
+
+	if (OpenMenu)
 	{
-		if (ShopCategory == EShopModeCategory::Disease) OnReceiveLogMessage(FString::Printf(TEXT("【%s】が完治した。"), *TargetName), ELogMessageType::System);
-		else OnReceiveLogMessage(FString::Printf(TEXT("身体から【%s】がきれいに消えた。"), *TargetName), ELogMessageType::System);
+		ShopTreatmentHiddenMenu = OpenMenu;
+		ShopTreatmentHiddenMenuVisibility = OpenMenu->GetVisibility();
+		OpenMenu->SetVisibility(ESlateVisibility::Collapsed);
+	}
+
+	PendingShopTreatment = MoveTemp(ApplyTreatment);
+	bShopTreatmentFadePending = true;
+	return true;
+}
+
+void AMyProject1Character::OnShopTreatmentFadeDialogClosed()
+{
+	// 1回きりの通知。購読を解除する
+	DialogComp->OnDialogClosed.RemoveDynamic(this, &AMyProject1Character::OnShopTreatmentFadeDialogClosed);
+
+	// 会話の後片付け（CloseDialog）で入力がゲーム操作に戻されているので、隠していたショップ画面を戻してUI操作に入り直す
+	if (UUserWidget* Menu = ShopTreatmentHiddenMenu.Get())
+	{
+		Menu->SetVisibility(ShopTreatmentHiddenMenuVisibility);
+
+		if (Menu->IsInViewport())
+		{
+			if (APlayerController* PC = Cast<APlayerController>(GetController()))
+			{
+				FInputModeGameAndUI InputMode;
+				InputMode.SetWidgetToFocus(Menu->TakeWidget());
+				PC->SetInputMode(InputMode);
+				PC->bShowMouseCursor = true;
+			}
+			SetInputLocked(true);
+		}
+	}
+	ShopTreatmentHiddenMenu.Reset();
+
+	// 施術の適用とログ。先に状態を空にしてから実行する（適用中に再度ショップ購入が来ても二重に走らないように）
+	TFunction<void()> Treatment = MoveTemp(PendingShopTreatment);
+	PendingShopTreatment = nullptr;
+	bShopTreatmentFadePending = false;
+	if (Treatment)
+	{
+		Treatment();
 	}
 }
 

@@ -118,6 +118,11 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ShopNPC|Dialogue")
 	FString GoodbyeText;
 
+	/** 施術・治療（刺青/傷跡/病気治療）の購入ボタンを押した直後に出す、暗転中のセリフ。複数行可（改行ごとにクリックで読み進める）。
+	 *  設定すると、購入を押してすぐ暗転→このセリフ→明転後に施術が適用されてログが流れる。空欄なら従来通り購入と同時に適用される */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ShopNPC|Dialogue", meta = (MultiLine = true))
+	FText TreatmentFadeText;
+
 	// =========================================================
 	// インタラクト時の共通ロジック関数
 	// =========================================================
