@@ -44,8 +44,17 @@ void UGameplayActionLibrary::ExecuteAction(IRpgCharacterInterface* RpgInterface,
 	case EDialogActionType::TalkProgress:
 		if (UQuestComponent* QuestComp = RpgInterface->GetQuestComponent())
 		{
-			// 話しかけた相手（NPC）の識別はActorのTags（詳細パネルで設定）を使う。親クラスを問わず使えるようにするため
-			QuestComp->UpdateTalkObjective(FName(*ActionPayload), ContextActor);
+			FString QuestIDText, TalkIDText;
+			if (ActionPayload.Split(TEXT(":"), &QuestIDText, &TalkIDText))
+			{
+				// 「QuestID:TalkID」指定：相手アクターがいない会話やイベントからでも「TalkIDと話した」扱いにする
+				QuestComp->UpdateTalkObjectiveByID(FName(*QuestIDText.TrimStartAndEnd()), FName(*TalkIDText.TrimStartAndEnd()));
+			}
+			else
+			{
+				// 話しかけた相手（NPC）の識別はActorのTags（詳細パネルで設定）を使う。親クラスを問わず使えるようにするため
+				QuestComp->UpdateTalkObjective(FName(*ActionPayload), ContextActor);
+			}
 		}
 		break;
 

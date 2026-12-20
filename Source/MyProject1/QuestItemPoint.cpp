@@ -206,6 +206,9 @@ void AQuestItemPoint::TryInteract(AMyProject1Character* Interactor)
 		return;
 	}
 
+	// 成功後に会話を開くポイントは、会話を開始できない入力ロック中はインタラクトしない（アイテムだけ授受されて会話が出ないのを防ぐ）
+	if (!SuccessDialogRowName.IsNone() && (Interactor->bIsInputLocked || Interactor->bAnimEventInputLocked)) return;
+
 	if (bOneTimeUse && bUsed)
 	{
 		if (!FailureLogText.IsEmpty())
@@ -398,7 +401,8 @@ void AQuestItemPoint::FinalizeInteractSuccess(AMyProject1Character* Interactor)
 {
 	if (!SuccessLogText.IsEmpty())
 	{
-		if (bShowSuccessLogAsFadeNarration)
+		// SuccessDialogRowNameがある場合は使わない（読了後のCloseDialogが、直後に開く会話まで閉じてしまうため）
+		if (bShowSuccessLogAsFadeNarration && SuccessDialogRowName.IsNone())
 		{
 			// 会話の暗転セリフと同じ表示。全行を読み終えた瞬間（まだ画面が真っ暗。FinishFadeNarrationがOnFadeNarrationClosedを
 			// Broadcastし、その直後に明転を始める）に残りの成功後処理を行う。明転が開ける前にクエストクリア等のログが出る
@@ -463,10 +467,14 @@ void AQuestItemPoint::FinalizeInteractSuccessAfterLog(AMyProject1Character* Inte
 		Interactor->RemoveFlag(SuccessRemoveFlag);
 	}
 
-	// イベント分岐システム：このポイント自身にUEventDistributorComponentが付いていれば、インタラクト成功時に抽選を開始する
-	if (UEventDistributorComponent* EventComp = FindComponentByClass<UEventDistributorComponent>())
+	// イベント分岐システム：このポイント自身にUEventDistributorComponentが付いていれば、インタラクト成功時に抽選を開始する。
+	// SuccessDialogRowNameがある場合は、会話側のTriggerEventで起動するのでここでは抽選しない
+	if (SuccessDialogRowName.IsNone())
 	{
-		EventComp->TriggerEventPool(Interactor);
+		if (UEventDistributorComponent* EventComp = FindComponentByClass<UEventDistributorComponent>())
+		{
+			EventComp->TriggerEventPool(Interactor);
+		}
 	}
 
 	if (InteractSound)
@@ -482,6 +490,21 @@ void AQuestItemPoint::FinalizeInteractSuccessAfterLog(AMyProject1Character* Inte
 		if (!UsedFlag.IsNone())
 		{
 			Interactor->AddFlag(UsedFlag);
+		}
+	}
+
+	// 会話は最後に開く。会話から始まるイベントがワープ等をしても、上の使用済み化などが済んでいるようにするため
+	if (!SuccessDialogRowName.IsNone())
+	{
+		UDialogComponent* DialogComp = Interactor->FindComponentByClass<UDialogComponent>();
+		if (DialogComp && DialogComp->TryStartDialog(SuccessDialogRowName, DialogTable, this))
+		{
+			Interactor->SetInputLocked(true);
+		}
+		else
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[QuestItemPoint] %s: DialogTable(%s)の行 '%s' から成功時の会話を開始できませんでした。"),
+				*GetName(), *GetNameSafe(DialogTable), *SuccessDialogRowName.ToString());
 		}
 	}
 }

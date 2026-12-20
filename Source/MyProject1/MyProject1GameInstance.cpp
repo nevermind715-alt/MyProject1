@@ -2601,7 +2601,7 @@ void UMyProject1GameInstance::PlayAnimEventStep(int32 StepIndex)
 	const FAnimSequenceEntry* SelectedEntry = PickRandomAnimSequenceEntryForTag(AnimSequenceDataTable, Step.Tag);
 	UAnimMontage* Montage = SelectedEntry ? SelectedEntry->Montage : nullptr;
 
-	SyncAnimEventEquipmentVisibility(TargetCharacter, SelectedEntry && SelectedEntry->bHideAllEquipmentDuringPlay);
+	SyncAnimEventEquipmentVisibility(TargetCharacter, SelectedEntry && SelectedEntry->bHideAllEquipmentDuringPlay, SelectedEntry && SelectedEntry->bKeepHeadEquipmentDuringPlay);
 	SyncAnimEventTemporaryEquipment(TargetCharacter, SelectedEntry ? SelectedEntry->TemporaryEquipItemIDs : TArray<FName>());
 
 	UAnimInstance* AnimInst = (TargetCharacter && TargetCharacter->GetMesh()) ? TargetCharacter->GetMesh()->GetAnimInstance() : nullptr;
@@ -2995,7 +2995,7 @@ void UMyProject1GameInstance::DestroyAnimEventExtraActors()
 }
 
 // FAnimSequenceEntry::bHideAllEquipmentDuringPlayに従って、TargetCharacterの装備表示状態を同期する（GameInstance.h参照）
-void UMyProject1GameInstance::SyncAnimEventEquipmentVisibility(ACharacter* TargetCharacter, bool bWantHidden)
+void UMyProject1GameInstance::SyncAnimEventEquipmentVisibility(ACharacter* TargetCharacter, bool bWantHidden, bool bKeepHead)
 {
 	ACharacter* CurrentlyHidden = AnimEventHiddenEquipmentCharacter.Get();
 
@@ -3015,6 +3015,18 @@ void UMyProject1GameInstance::SyncAnimEventEquipmentVisibility(ACharacter* Targe
 		{
 			MyTargetCharacter->SetAllEquipmentComponentsVisible(false);
 			AnimEventHiddenEquipmentCharacter = TargetCharacter;
+			bAnimEventKeepHeadEquipment = false;
+		}
+	}
+
+	// 頭装備を残す指定の反映。Stepチェーンの途中で指定が変わることがあるため、非表示を続ける場合もここを通す。
+	// 指定が変わった時だけ切り替えるのは、前のStepから残っている一時装備の表示状態を崩さないため
+	if (bWantHidden && TargetCharacter && AnimEventHiddenEquipmentCharacter.Get() == TargetCharacter && bAnimEventKeepHeadEquipment != bKeepHead)
+	{
+		if (AMyProject1Character* MyTargetCharacter = Cast<AMyProject1Character>(TargetCharacter))
+		{
+			MyTargetCharacter->SetEquipmentSlotVisible(EEquipmentSlot::Head, bKeepHead);
+			bAnimEventKeepHeadEquipment = bKeepHead;
 		}
 	}
 }
@@ -3097,7 +3109,7 @@ void UMyProject1GameInstance::RestoreAnimEventTemporaryEquipment()
 				// 非表示状態へ合わせ直す
 				if (AnimEventHiddenEquipmentCharacter.Get() == MyTargetCharacter)
 				{
-					MyTargetCharacter->SetEquipmentSlotVisible(Pair.Key, false);
+					MyTargetCharacter->SetEquipmentSlotVisible(Pair.Key, bAnimEventKeepHeadEquipment && Pair.Key == EEquipmentSlot::Head);
 				}
 			}
 		}
@@ -3347,7 +3359,7 @@ void UMyProject1GameInstance::PlayAnimSequenceRowDirect(FName RowName, ACharacte
 	USkeletalMeshComponent* TargetMesh = TargetCharacter ? TargetCharacter->GetMesh() : nullptr;
 	UAnimInstance* AnimInst = TargetMesh ? TargetMesh->GetAnimInstance() : nullptr;
 
-	SyncAnimEventEquipmentVisibility(TargetCharacter, Entry->bHideAllEquipmentDuringPlay);
+	SyncAnimEventEquipmentVisibility(TargetCharacter, Entry->bHideAllEquipmentDuringPlay, Entry->bKeepHeadEquipmentDuringPlay);
 	SyncAnimEventTemporaryEquipment(TargetCharacter, Entry->TemporaryEquipItemIDs);
 
 	if (Entry->Montage && TargetMesh && AnimInst)

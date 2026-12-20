@@ -83,6 +83,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Quest")
 	void UpdateTalkObjective(FName QuestID, AActor* TalkedToNPC);
 
+	/** UpdateTalkObjectiveの相手アクター不要版。TalkID（RequiredTalkNPCIDsの1件）を直接指定して「話した」扱いにする。
+	    TalkProgressアクションのActionPayloadが「QuestID:TalkID」の時に使う（順番指定などの判定は通常と同じ） */
+	void UpdateTalkObjectiveByID(FName QuestID, FName TalkID);
+
 	/** Delivery（会話）クエストがInProgressの場合に、指定NPCが「今まさに話しかけられるべき相手」かどうかを判定する。順番を無視して話しかけたNPCでは会話を出さないようにするための事前チェック用（Delivery以外・進行中でない場合は常にtrue） */
 	UFUNCTION(BlueprintPure, Category = "Quest")
 	bool IsExpectedTalkTarget(FName QuestID, AActor* NPC);
@@ -148,6 +152,9 @@ private:
 	/** 目的達成（ObjectiveCleared遷移）直後に呼ぶ。bAutoReportOnObjectiveCleared（Delivery以外）なら次のティックでReportQuestする。
 	    遷移箇所はActiveQuestsのrange-for内のため、ReportQuestのRemoveAtでイテレータが壊れないよう即時には呼ばない */
 	void TryAutoReport(const FQuestData& Data, FName QuestID);
+
+	/** UpdateTalkObjective系の共通本体。MatchesTalkIDは、RequiredTalkNPCIDsの1件が今回の相手に該当するかを返す */
+	void AdvanceTalkObjective(FName QuestID, TFunctionRef<bool(FName)> MatchesTalkID);
 
 	/** 強制失敗時のペナルティ、およびクエスト成功報酬(RewardStats)として、プレイヤーのFCharacterStatsに指定ステータスの増減を適用する
 	    （DialogComponentのステータス変化と同じ加算方式。StatがCustomExtraStatの時はExtraStatNameのキーを増減。適用したらtrueを返す） */

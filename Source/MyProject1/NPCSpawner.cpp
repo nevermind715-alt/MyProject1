@@ -133,10 +133,11 @@ void ANPCSpawner::SpawnEnemy()
 		// ---------------------------------------------------------
 		SpawnedEnemy->ApplyJobData();
 
-		// 空欄でなければEventPoolIDを、bOverrideExtraParticipantMeshWithOwnMeshが有効なら敵自身のジョブメッシュを、
+		// 空欄でなければEventPoolIDを、SpecificExtraParticipantMesh（未設定でbOverrideExtraParticipantMeshWithOwnMeshが
+		// 有効なら敵自身のジョブメッシュ）を、
 		// 空欄でなければWarpToRestartID（とEventDistributorChance）を、
 		// この敵のEventDistributorComponent（設定されていれば）へ上書きする
-		if (!SpawnerEventPoolID.IsNone() || bOverrideExtraParticipantMeshWithOwnMesh || !WarpToRestartID.IsNone() || EventDistributorChance < 100.0f || bHideEnemyDuringAnimEvent || (DefeatDialogRow.DataTable && !DefeatDialogRow.RowName.IsNone()) || EventDistributorStatCondition.bUseStatCondition)
+		if (!SpawnerEventPoolID.IsNone() || bOverrideExtraParticipantMeshWithOwnMesh || !SpecificExtraParticipantMesh.IsNull() || !WarpToRestartID.IsNone() || EventDistributorChance < 100.0f || bHideEnemyDuringAnimEvent || (DefeatDialogRow.DataTable && !DefeatDialogRow.RowName.IsNone()) || EventDistributorStatCondition.bUseStatCondition)
 		{
 			if (UEventDistributorComponent* EventComp = SpawnedEnemy->FindComponentByClass<UEventDistributorComponent>())
 			{
@@ -150,7 +151,11 @@ void ANPCSpawner::SpawnEnemy()
 					EventComp->EventPoolID = SpawnerEventPoolID;
 				}
 
-				if (bOverrideExtraParticipantMeshWithOwnMesh)
+				if (!SpecificExtraParticipantMesh.IsNull())
+				{
+					EventComp->ExtraParticipantMeshOverrideDefault = SpecificExtraParticipantMesh;
+				}
+				else if (bOverrideExtraParticipantMeshWithOwnMesh)
 				{
 					if (FJobAttributes* JobData = FinalJobRow.GetRow<FJobAttributes>(FinalJobRow.RowName.ToString()))
 					{

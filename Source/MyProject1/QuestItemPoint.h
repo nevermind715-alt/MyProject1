@@ -68,7 +68,7 @@ public:
 	float TargetRangeOverride = 0.0f;
 
 	// --- 会話（インタラクトで会話を開く） ---
-	/** 会話データテーブル（DT_Dialogs）。DialogRowNameとセットで設定する */
+	/** 会話データテーブル（DT_Dialogs）。DialogRowNameまたはSuccessDialogRowNameとセットで設定する */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Item Interact|Dialog")
 	class UDataTable* DialogTable = nullptr;
 
@@ -78,6 +78,16 @@ public:
 	    宿屋のドア等で「泊まりますか？」の選択肢（PayGil＋GrantFlag/Warp）を出す用途を想定 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Item Interact|Dialog")
 	FName DialogRowName;
+
+	/** 空欄でなければ、インタラクトが成功した後にDialogTableのこの行から会話を開始する。
+	    DialogRowNameと違い、アイテム授受・クエスト連携・使用済み化などを先に実行してから会話を開く（失敗時は開かない）。
+	    会話側のアクション（AcceptQuest／TriggerEvent等）でクエストやイベントプールを起動する用途を想定。
+	    TriggerEventを使う場合は、このアクタにEventDistributorComponentを付けてEventPoolDataTableを設定する。
+	    この欄を設定したポイントは、EventDistributorComponentがあっても成功時の自動抽選はしない（会話側で起動する）。
+	    暗転セリフは会話行のActionType=ShowTextDuringFadeで出す（bShowSuccessLogAsFadeNarrationは無効になり、SuccessLogTextは通常のログになる）。
+	    DialogRowNameが設定されている場合はそちらが優先され、この欄は使われない */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Item Interact|Dialog")
+	FName SuccessDialogRowName;
 
 	// --- アイテム設定 ---
 	/** 取得させるか、回収するか、アイテムなしのインタラクトのみか */

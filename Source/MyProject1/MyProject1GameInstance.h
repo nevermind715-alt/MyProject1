@@ -611,6 +611,9 @@ private:
 	// キャラクターの記憶。有効な間だけ、DestroyAnimEventExtraActors（全Step完了・強制終了どちらの後片付けからも呼ばれる）で再表示する
 	TWeakObjectPtr<class ACharacter> AnimEventHiddenEquipmentCharacter;
 
+	// AnimEventHiddenEquipmentCharacterの頭装備を、FAnimSequenceEntry::bKeepHeadEquipmentDuringPlayで表示したままにしているか
+	bool bAnimEventKeepHeadEquipment = false;
+
 	// SyncAnimEventTemporaryEquipmentがFAnimSequenceEntry::TemporaryEquipItemIDsで一時装備を上書きした
 	// キャラクターの記憶。有効な間だけ、DestroyAnimEventExtraActors（全Step完了・強制終了どちらの後片付けからも呼ばれる）で元へ戻す
 	TWeakObjectPtr<class ACharacter> AnimEventTemporaryEquipCharacter;
@@ -769,8 +772,9 @@ private:
 	 *  bWantHidden=trueならTargetCharacterの装備を非表示化して記憶する。falseの場合や、前回とは異なる
 	 *  キャラクターが指定された場合は、前回非表示にしたキャラクターがいればそちらを先に再表示してから切り替える。
 	 *  PlayAnimSequenceRowDirect（単発再生）とPlayAnimEventStep（Stepごとの抽選再生）の両方から、
-	 *  再生対象を解決した直後に呼ぶ想定 */
-	void SyncAnimEventEquipmentVisibility(class ACharacter* TargetCharacter, bool bWantHidden);
+	 *  再生対象を解決した直後に呼ぶ想定。
+	 *  bKeepHead=trueなら、非表示中でも頭装備だけは表示したままにする */
+	void SyncAnimEventEquipmentVisibility(class ACharacter* TargetCharacter, bool bWantHidden, bool bKeepHead);
 
 	/** FAnimSequenceEntry::TemporaryEquipItemIDsに従って、TargetCharacterへ再生中だけの一時装備を反映する。
 	 *  ItemIDsが空、または前回とは異なるキャラクターが指定された場合は、前回一時装備を上書きしたキャラクターが

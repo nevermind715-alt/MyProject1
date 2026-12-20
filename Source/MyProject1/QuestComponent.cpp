@@ -833,7 +833,21 @@ void UQuestComponent::UpdateGatherObjective(FName ItemID, int32 AmountAdded)
 
 void UQuestComponent::UpdateTalkObjective(FName QuestID, AActor* TalkedToNPC)
 {
-	if (QuestID.IsNone() || !TalkedToNPC) return;
+	if (!TalkedToNPC) return;
+
+	AdvanceTalkObjective(QuestID, [TalkedToNPC](FName ReqTag) { return TalkedToNPC->ActorHasTag(ReqTag); });
+}
+
+void UQuestComponent::UpdateTalkObjectiveByID(FName QuestID, FName TalkID)
+{
+	if (TalkID.IsNone()) return;
+
+	AdvanceTalkObjective(QuestID, [TalkID](FName ReqTag) { return ReqTag == TalkID; });
+}
+
+void UQuestComponent::AdvanceTalkObjective(FName QuestID, TFunctionRef<bool(FName)> MatchesTalkID)
+{
+	if (QuestID.IsNone()) return;
 
 	for (FQuestProgress& Progress : ActiveQuests)
 	{
@@ -851,7 +865,7 @@ void UQuestComponent::UpdateTalkObjective(FName QuestID, AActor* TalkedToNPC)
 			FName MatchedTag = NAME_None;
 			for (const FName& ReqTag : Data.RequiredTalkNPCIDs)
 			{
-				if (TalkedToNPC->ActorHasTag(ReqTag) && !Progress.CollectedTalkIDs.Contains(ReqTag))
+				if (MatchesTalkID(ReqTag) && !Progress.CollectedTalkIDs.Contains(ReqTag))
 				{
 					MatchedTag = ReqTag;
 					break;
@@ -870,7 +884,7 @@ void UQuestComponent::UpdateTalkObjective(FName QuestID, AActor* TalkedToNPC)
 		else
 		{
 			// 次に期待している相手のTagを持っていないなら何もしない（順番を飛ばして進めさせない）
-			if (!Data.RequiredTalkNPCIDs.IsValidIndex(Progress.CurrentAmount) || !TalkedToNPC->ActorHasTag(Data.RequiredTalkNPCIDs[Progress.CurrentAmount]))
+			if (!Data.RequiredTalkNPCIDs.IsValidIndex(Progress.CurrentAmount) || !MatchesTalkID(Data.RequiredTalkNPCIDs[Progress.CurrentAmount]))
 			{
 				break;
 			}

@@ -1167,6 +1167,9 @@ enum class EDialogActionType : uint8
 	AcceptQuest     UMETA(DisplayName = "クエストを受注する"),
 	ReportQuest     UMETA(DisplayName = "クエストを報告する"),
 	CancelQuest     UMETA(DisplayName = "クエストを放棄する（あきらめる）"),
+	// ActionPayloadの書き方（クエストID＝DT_QuestDataの行名、会話ID＝そのクエストのRequiredTalkNPCIDsに入れた名前）
+	// ・クエストIDだけ（例：30_0012）… 会話相手のTagで判定する
+	// ・クエストID:会話ID（例：30_0012:30_0012A）… 相手がいなくても会話IDと話した扱い。コロンは半角
 	TalkProgress    UMETA(DisplayName = "会話クエストの進捗を進める（このNPCと話した）"),
 	ChangeStat      UMETA(DisplayName = "ステータスを変化させる"),
 	AddItem         UMETA(DisplayName = "アイテムを渡す（インベントリに追加）"),
@@ -1268,7 +1271,8 @@ struct FEventAction
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Event")
 	EDialogActionType ActionType = EDialogActionType::None;
 
-	// アクションの引数（QuestIDの文字列やフラグ名など）
+	// アクションの引数（QuestIDの文字列やフラグ名など）。
+	// 会話クエストの進捗は「QuestID」なら相手のTagで判定、「QuestID:会話ID」（半角コロン）なら相手なしで会話IDと話した扱い
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Event")
 	FString ActionPayload;
 
@@ -1344,7 +1348,8 @@ struct FDialogChoice
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Dialog")
 	EDialogActionType ActionType = EDialogActionType::None;
 
-	// アクションの引数（QuestIDの文字列や、好感度の増減数値など）
+	// アクションの引数（QuestIDの文字列や、好感度の増減数値など）。
+	// 会話クエストの進捗は「QuestID」なら相手のTagで判定、「QuestID:会話ID」（半角コロン）なら相手なしで会話IDと話した扱い
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Dialog")
 	FString ActionPayload;
 
@@ -1498,6 +1503,7 @@ struct FDialogData : public FTableRowBase
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Dialog|Action", meta = (EditCondition = "Choices.Num() == 0 || ActionType == EDialogActionType::ShowTextDuringFade"))
 	EDialogActionType ActionType = EDialogActionType::None;
 
+	// アクションの引数。会話クエストの進捗は「QuestID」なら相手のTagで判定、「QuestID:会話ID」（半角コロン）なら相手なしで会話IDと話した扱い
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Dialog|Action")
 	FString ActionPayload;
 
@@ -2407,6 +2413,10 @@ struct FAnimSequenceEntry : public FTableRowBase
 	// 再生終了・強制終了のどちらでも自動的に再表示する（UMyProject1GameInstance::SyncAnimEventEquipmentVisibility参照）
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AnimEvent")
 	bool bHideAllEquipmentDuringPlay = false;
+
+	// trueにすると、bHideAllEquipmentDuringPlayで装備を隠す時に、頭装備（EEquipmentSlot::Head）だけは表示したままにする
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AnimEvent", meta = (EditCondition = "bHideAllEquipmentDuringPlay"))
+	bool bKeepHeadEquipmentDuringPlay = false;
 
 	// この行の再生対象キャラクターに、再生中だけ着せるDT_Items（ItemDataTable）のItemID一覧
 	// （装備品はDT_ItemsとDT_Equipmentsで同じ行名を共有する規約のため、実際の見た目・装備スロットは

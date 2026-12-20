@@ -260,6 +260,13 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Spawner Overrides|Event")
 	bool bOverrideExtraParticipantMeshWithOwnMesh = false;
 
+	/** 設定されていれば、このメッシュ（VRMから取り込んだSkeletalMesh等）をAnimEventのExtra参加者に使う。
+	 *  bOverrideExtraParticipantMeshWithOwnMeshのオンオフに関係なくこちらが優先され、NM抽選時も同じメッシュになる。
+	 *  未設定ならbOverrideExtraParticipantMeshWithOwnMeshの設定に従う。
+	 *  会話側のAnimSequenceNPCMeshOverrideが指定されている場合は、そちらがさらに優先される */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Spawner Overrides|Event")
+	TSoftObjectPtr<class USkeletalMesh> SpecificExtraParticipantMesh;
+
 	/** trueの場合、この敵が倒したプレイヤーのイベントでAnimEventが再生されている間、敵自身を非表示にする
 	 *  （ExtraPairingsのAAnimEventActorと重なって見えるのを防ぐ。再生終了で自動的に再表示される）。
 	 *  スポーンした敵のUEventDistributorComponent::bHideOwnerDuringAnimEventDefaultへ上書きされる */
