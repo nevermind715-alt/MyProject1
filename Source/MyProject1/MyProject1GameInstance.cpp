@@ -830,7 +830,10 @@ void UMyProject1GameInstance::StartPendingEventDialogIfNeeded()
 		return;
 	}
 
-	// 相手NPCは居ないため、TryStartDialogにはnullptrを渡す（別マップのワープ後に再開した会話と同じ）
+	// 相手NPCは居ないため、TryStartDialogにはnullptrを渡す（別マップのワープ後に再開した会話と同じ）。
+	// NPCがnullptrだとセリフがログに出ないため、別マップ再開と同じく話者名（空欄）を指定してログ出力を有効にする
+	// （話者名は行のSpeakerNameがあればそれ、空欄ならセリフのみがログに出る）。フラグはCloseDialogで消える
+	DialogComponent->SetResumedSpeakerName(FString());
 	if (DialogComponent->TryStartDialog(RowName, DialogDataTable, nullptr))
 	{
 		if (IRpgCharacterInterface* RpgInterface = Cast<IRpgCharacterInterface>(PlayerCharacter))

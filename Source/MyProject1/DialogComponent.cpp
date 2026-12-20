@@ -1096,8 +1096,8 @@ void UDialogComponent::UpdateDialogUI(const FDialogData& DisplayData, AActor* NP
 		{
 			const FString& SpeakerName = !DisplayData.SpeakerName.IsEmpty() ? DisplayData.SpeakerName
 				: (QuestNPC ? QuestNPC->NPCName : (ItemPoint ? ItemPoint->PointName : ResumedSpeakerName));
-			// 話者名が空のQuestItemPointは「：」だけが先頭に付かないよう、セリフのみを出す（QuestNPCは従来どおり）
-			const FString LogText = (ItemPoint && SpeakerName.IsEmpty())
+			// 話者名が空のQuestItemPoint／NPCなしで再開した会話は「：」だけが先頭に付かないよう、セリフのみを出す（QuestNPCは従来どおり）
+			const FString LogText = (!QuestNPC && SpeakerName.IsEmpty())
 				? DisplayData.DialogText.ToString()
 				: SpeakerName + TEXT("：") + DisplayData.DialogText.ToString();
 			RpgInterface->OnReceiveLogMessage(LogText, ELogMessageType::Default);
